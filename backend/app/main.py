@@ -1,44 +1,45 @@
 import json
+import logging
+import struct
 import subprocess
+import tempfile
 import uuid
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from fastapi.middleware.cors import CORSMiddleware
+from backend.blender_config import get_blender_executable
 
 
 # ==================================================
-# PATHS
+# PATHS AND CONFIGURATION
 # ==================================================
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
+
+PROJECT_ROOT = BACKEND_DIR.parent
 
 BLENDER_DIR = BACKEND_DIR / "blender"
 
 GENERATED_DIR = BACKEND_DIR / "generated"
 
-BASE_HUMAN_PATH = (
-    BLENDER_DIR / "base_human.blend"
-)
+BASE_HUMAN_PATH = BLENDER_DIR / "base_human.blend"
 
-GENERATE_SCRIPT_PATH = (
-    BLENDER_DIR / "generate_body.py"
-)
+GENERATE_SCRIPT_PATH = BLENDER_DIR / "generate_body.py"
 
+BLENDER_EXECUTABLE = get_blender_executable()
 
-BLENDER_EXECUTABLE = Path(
-    r"C:\Program Files\Blender Foundation"
-    r"\Blender 4.5\blender.exe"
-)
-
+GENERATION_TIMEOUT = 180
 
 GENERATED_DIR.mkdir(
     parents=True,
-    exist_ok=True
+    exist_ok=True,
 )
+
+logger = logging.getLogger("uvicorn.error")
 
 
 # ==================================================
@@ -47,8 +48,18 @@ GENERATED_DIR.mkdir(
 
 app = FastAPI(
     title="VESTORA API",
-    version="0.2.0"
+    version="0.3.0",
+    description=(
+        "Parametric 3D body generation engine "
+        "powered by Blender and MPFB2."
+    ),
 )
+
+
+# ==================================================
+# CORS
+# ==================================================
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -60,13 +71,17 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Serve generated GLB files
+
+# ==================================================
+# GENERATED FILES
+# ==================================================
+
 app.mount(
     "/generated",
     StaticFiles(
         directory=str(GENERATED_DIR)
     ),
-    name="generated"
+    name="generated",
 )
 
 
@@ -78,55 +93,150 @@ class BodyMeasurements(BaseModel):
 
     height: float = Field(
         gt=100,
-        lt=250
+        lt=250,
     )
 
     chest: float = Field(
         gt=40,
-        lt=200
+        lt=200,
     )
 
     waist: float = Field(
         gt=40,
-        lt=200
+        lt=200,
     )
 
     hips: float = Field(
         gt=40,
-        lt=200
+        lt=200,
     )
 
     shoulders: float = Field(
         gt=20,
-        lt=100
+        lt=100,
     )
 
     neck: float = Field(
         gt=20,
-        lt=100
+        lt=100,
     )
 
     arm_length: float = Field(
         gt=20,
-        lt=120
+        lt=120,
     )
 
     inseam: float = Field(
         gt=30,
-        lt=150
+        lt=150,
     )
 
 
 # ==================================================
-# HEALTH
+# ENVIRONMENT VALIDATION
+# ==================================================
+
+def get_engine_status():
+
+    return {
+        "blender_available": (
+            BLENDER_EXECUTABLE.is_file()
+        ),
+        "base_model_available": (
+            BASE_HUMAN_PATH.is_file()
+        ),
+        "generator_available": (
+            GENERATE_SCRIPT_PATH.is_file()
+        ),
+    }
+
+
+def validate_environment():
+
+    status = get_engine_status()
+
+    missing = [
+        name
+        for name, available in status.items()
+        if not available
+    ]
+
+    if missing:
+
+        logger.error(
+            "VESTORA: Missing engine resources: %s",
+            missing,
+        )
+
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "message": "Body Engine is not configured",
+                "missing": missing,
+            },
+        )
+
+
+# ==================================================
+# GLB VALIDATION
+# ==================================================
+
+def validate_glb(path: Path) -> bool:
+
+    if not path.is_file():
+        return False
+
+    file_size = path.stat().st_size
+
+    if file_size < 12:
+        return False
+
+    with path.open("rb") as file:
+        header = file.read(12)
+
+    magic, version, declared_size = struct.unpack(
+        "<4sII",
+        header,
+    )
+
+    return (
+        magic == b"glTF"
+        and version == 2
+        and declared_size == file_size
+    )
+
+
+# ==================================================
+# ERROR HANDLING
+# ==================================================
+
+def extract_blender_error(output: str) -> str:
+
+    for line in reversed(output.splitlines()):
+
+        if "RuntimeError:" in line:
+            return line.strip()
+
+    return "Blender body generation failed"
+
+
+# ==================================================
+# HEALTH CHECK
 # ==================================================
 
 @app.get("/api/health")
 def health():
 
+    engine_status = get_engine_status()
+
     return {
         "status": "ok",
-        "service": "VESTORA Body Engine"
+        "service": "VESTORA Body Engine",
+        "version": "0.3.0",
+        "body_engine_ready": all(
+            engine_status.values()
+        ),
+        "components": engine_status,
     }
 
 
@@ -136,171 +246,237 @@ def health():
 
 @app.post("/api/body/generate")
 def generate_body(
-    measurements: BodyMeasurements
+    measurements: BodyMeasurements,
 ):
 
-    # ----------------------------------------------
-    # Unique generation ID
-    # ----------------------------------------------
+    validate_environment()
 
     body_id = uuid.uuid4().hex
 
-
-    measurements_path = (
-        GENERATED_DIR /
-        f"body_{body_id}.json"
-    )
-
     output_path = (
-        GENERATED_DIR /
-        f"body_{body_id}.glb"
+        GENERATED_DIR / f"body_{body_id}.glb"
     )
 
+    measurements_data = measurements.model_dump()
 
-    # ----------------------------------------------
-    # Save measurements
-    # ----------------------------------------------
+    generation_successful = False
 
-    with open(
-        measurements_path,
-        "w",
-        encoding="utf-8"
-    ) as file:
-
-        json.dump(
-            measurements.model_dump(),
-            file,
-            indent=2
-        )
-
-
-    # ----------------------------------------------
-    # Blender command
-    # ----------------------------------------------
-
-    command = [
-        str(BLENDER_EXECUTABLE),
-
-        "--background",
-
-        str(BASE_HUMAN_PATH),
-
-        "--python",
-        str(GENERATE_SCRIPT_PATH),
-
-        "--",
-
-        "--measurements",
-        str(measurements_path),
-
-        "--output",
-        str(output_path)
-    ]
-
-
-    print()
-    print("====================================")
-    print("VESTORA API: Starting Blender")
-    print(f"Body ID: {body_id}")
-    print("====================================")
-
+    logger.info(
+        "VESTORA: Starting body generation | ID=%s",
+        body_id,
+    )
 
     try:
 
-        result = subprocess.run(
-            command,
-            capture_output=True,
-            text=True,
-            timeout=120
+        # ------------------------------------------
+        # Temporary measurement file
+        # ------------------------------------------
+
+        with tempfile.TemporaryDirectory(
+            prefix="vestora_"
+        ) as temp_dir:
+
+            measurements_path = (
+                Path(temp_dir) / "measurements.json"
+            )
+
+            with measurements_path.open(
+                "w",
+                encoding="utf-8",
+            ) as file:
+
+                json.dump(
+                    measurements_data,
+                    file,
+                    indent=2,
+                )
+
+            # --------------------------------------
+            # Blender command
+            # --------------------------------------
+
+            command = [
+                str(BLENDER_EXECUTABLE),
+
+                "--background",
+
+                str(BASE_HUMAN_PATH),
+
+                "--python-exit-code",
+                "1",
+
+                "--python",
+                str(GENERATE_SCRIPT_PATH),
+
+                "--",
+
+                "--measurements",
+                str(measurements_path),
+
+                "--output",
+                str(output_path),
+            ]
+
+            # --------------------------------------
+            # Run Blender
+            # --------------------------------------
+
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=GENERATION_TIMEOUT,
+                cwd=PROJECT_ROOT,
+            )
+
+            full_output = (
+                (result.stdout or "")
+                + "\n"
+                + (result.stderr or "")
+            )
+
+            # --------------------------------------
+            # Blender errors
+            # --------------------------------------
+
+            if result.returncode != 0:
+
+                error_message = extract_blender_error(
+                    full_output
+                )
+
+                logger.error(
+                    "VESTORA: Generation failed | ID=%s\n%s",
+                    body_id,
+                    full_output[-10000:],
+                )
+
+                # Known measurement range limitation
+                if (
+                    "requested" in error_message.lower()
+                    and "target range" in error_message.lower()
+                ):
+
+                    raise HTTPException(
+                        status_code=422,
+                        detail={
+                            "message": error_message,
+                            "body_id": body_id,
+                        },
+                    )
+
+                raise HTTPException(
+                    status_code=500,
+                    detail={
+                        "message": (
+                            "Blender body generation failed"
+                        ),
+                        "body_id": body_id,
+                    },
+                )
+
+            # --------------------------------------
+            # Verify generated GLB
+            # --------------------------------------
+
+            if not validate_glb(output_path):
+
+                logger.error(
+                    "VESTORA: Invalid GLB | ID=%s",
+                    body_id,
+                )
+
+                raise HTTPException(
+                    status_code=500,
+                    detail={
+                        "message": (
+                            "Blender did not generate "
+                            "a valid GLB file"
+                        ),
+                        "body_id": body_id,
+                    },
+                )
+
+        # ------------------------------------------
+        # Successful generation
+        # ------------------------------------------
+
+        generation_successful = True
+
+        logger.info(
+            "VESTORA: Body generated | ID=%s | Size=%s bytes",
+            body_id,
+            output_path.stat().st_size,
         )
+
+        return {
+            "success": True,
+            "body_id": body_id,
+
+            "model_url": (
+                f"/generated/{output_path.name}"
+            ),
+
+            "measurements": measurements_data,
+        }
+
+    # ----------------------------------------------
+    # Timeout
+    # ----------------------------------------------
 
     except subprocess.TimeoutExpired:
 
-        measurements_path.unlink(
-            missing_ok=True
+        logger.error(
+            "VESTORA: Generation timeout | ID=%s",
+            body_id,
         )
 
         raise HTTPException(
             status_code=504,
-            detail="Body generation timed out"
+            detail={
+                "message": "Body generation timed out",
+                "body_id": body_id,
+            },
         )
 
-
     # ----------------------------------------------
-    # Blender error
+    # Operating system errors
     # ----------------------------------------------
 
-    if result.returncode != 0:
+    except OSError as error:
 
-        print(result.stdout)
-        print(result.stderr)
-
-        measurements_path.unlink(
-            missing_ok=True
-        )
-
-        output_path.unlink(
-            missing_ok=True
+        logger.exception(
+            "VESTORA: System error | ID=%s",
+            body_id,
         )
 
         raise HTTPException(
             status_code=500,
             detail={
-                "message":
-                    "Blender body generation failed",
-
-                "stderr":
-                    result.stderr[-3000:],
-
-                "stdout":
-                    result.stdout[-3000:]
-            }
-        )
-
+                "message": "Body Engine system error",
+                "body_id": body_id,
+            },
+        ) from error
 
     # ----------------------------------------------
-    # Verify GLB
+    # Cleanup incomplete models
     # ----------------------------------------------
 
-    if not output_path.exists():
+    finally:
 
-        measurements_path.unlink(
-            missing_ok=True
-        )
+        if not generation_successful:
 
-        raise HTTPException(
-            status_code=500,
-            detail=(
-                "Blender finished but "
-                "GLB was not generated"
-            )
-        )
+            try:
+                output_path.unlink(
+                    missing_ok=True
+                )
 
+            except OSError:
 
-    print(
-        f"VESTORA API: Generated "
-        f"{output_path.name}"
-    )
-
-
-    # We don't need the temporary JSON anymore
-    measurements_path.unlink(
-        missing_ok=True
-    )
-
-
-    # ----------------------------------------------
-    # Response
-    # ----------------------------------------------
-
-    return {
-        "success": True,
-
-        "body_id": body_id,
-
-        "model_url":
-            f"/generated/{output_path.name}",
-
-        "measurements":
-            measurements.model_dump()
-    }
+                logger.exception(
+                    "VESTORA: Could not remove "
+                    "incomplete GLB | ID=%s",
+                    body_id,
+                )
