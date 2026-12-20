@@ -1,7 +1,9 @@
 import json
-import subprocess
-import tempfile
 import re
+import struct
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
 
 
@@ -11,15 +13,28 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
-BLENDER_EXE = Path(
-    r"C:\Program Files\Blender Foundation\Blender 4.5\blender.exe"
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from backend.blender_config import get_blender_executable
+
+
+BLENDER_EXE = get_blender_executable()
+
+BASE_BLEND = (
+    PROJECT_ROOT / "backend" / "blender" / "base_human.blend"
 )
 
-BASE_BLEND = PROJECT_ROOT / "backend" / "blender" / "base_human.blend"
-GENERATOR = PROJECT_ROOT / "backend" / "blender" / "generate_body.py"
-OUTPUT_DIR = PROJECT_ROOT / "backend" / "generated" / "tests"
+GENERATOR = (
+    PROJECT_ROOT / "backend" / "blender" / "generate_body.py"
+)
 
-OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+OUTPUT_DIR = (
+    PROJECT_ROOT / "backend" / "generated" / "tests"
+)
+
+TOLERANCE_CM = 0.1
+TIMEOUT_SECONDS = 180
 
 
 # ============================================================
@@ -81,8 +96,42 @@ TEST_BODIES = [
         "neck": 43,
         "arm_length": 68,
         "inseam": 92,
+        "expected_range_failure": True,
     },
 ]
+
+
+# ============================================================
+# ENVIRONMENT VALIDATION
+# ============================================================
+
+def validate_environment():
+    required_files = [
+        BLENDER_EXE,
+        BASE_BLEND,
+        GENERATOR,
+    ]
+
+    for path in required_files:
+        if not path.is_file():
+            raise FileNotFoundError(
+                f"Required file not found: {path}"
+            )
+
+    OUTPUT_DIR.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    print("=" * 70)
+    print("VESTORA BODY ENGINE TEST ENVIRONMENT")
+    print("=" * 70)
+
+    print(f"Platform : {sys.platform}")
+    print(f"Blender  : {BLENDER_EXE}")
+    print(f"Base mesh: {BASE_BLEND}")
+    print(f"Generator: {GENERATOR}")
+    print(f"Tolerance: {TOLERANCE_CM} cm")
 
 
 # ============================================================
@@ -95,7 +144,7 @@ def parse_final_measurements(output):
     if marker not in output:
         return None
 
-    section = output.split(marker, 1)[1]
+    section = output.rsplit(marker, 1)[1]
 
     patterns = {
         "height": r"Height\s*:\s*([\d.]+)\s*cm",
@@ -118,22 +167,86 @@ def parse_final_measurements(output):
 
 
 # ============================================================
+# GLB VALIDATION
+# ============================================================
+
+def validate_glb(path):
+    if not path.is_file():
+        return False
+
+    file_size = path.stat().st_size
+
+    if file_size < 12:
+        return False
+
+    with path.open("rb") as file:
+        header = file.read(12)
+
+    magic, version, declared_size = struct.unpack(
+        "<4sII", header
+    )
+
+    return (
+        magic == b"glTF"
+        and version == 2
+        and declared_size == file_size
+    )
+
+
+# ============================================================
+# ERROR PARSER
+# ============================================================
+
+def extract_error(output):
+    for line in reversed(output.splitlines()):
+        if "RuntimeError:" in line:
+            return line.strip()
+
+    return "Blender body generation failed"
+
+
+def failed_result(body, reason):
+    return {
+        "name": body["name"],
+        "status": "FAIL",
+        "reason": reason,
+    }
+
+
+# ============================================================
 # RUN ONE BODY
 # ============================================================
 
 def run_body(body):
     print()
     print("=" * 70)
+
     print(f"TESTING: {body['name']}")
+
     print(
         f"{body['height']} / "
         f"{body['chest']} / "
         f"{body['waist']} / "
         f"{body['hips']}"
     )
+
     print("=" * 70)
 
-    output_glb = OUTPUT_DIR / f"{body['name']}.glb"
+    output_glb = (
+        OUTPUT_DIR / f"{body['name']}.glb"
+    )
+
+    # Prevent stale files from passing validation.
+    output_glb.unlink(missing_ok=True)
+
+    measurements = {
+        key: value
+        for key, value in body.items()
+        if key not in (
+            "name",
+            "expected_range_failure",
+        )
+    }
 
     with tempfile.NamedTemporaryFile(
         mode="w",
@@ -142,7 +255,7 @@ def run_body(body):
         encoding="utf-8",
     ) as temp_file:
 
-        json.dump(body, temp_file)
+        json.dump(measurements, temp_file)
 
         measurements_path = Path(temp_file.name)
 
@@ -150,6 +263,8 @@ def run_body(body):
         str(BLENDER_EXE),
         "--background",
         str(BASE_BLEND),
+        "--python-exit-code",
+        "1",
         "--python",
         str(GENERATOR),
         "--",
@@ -164,7 +279,10 @@ def run_body(body):
             command,
             capture_output=True,
             text=True,
-            timeout=180,
+            encoding="utf-8",
+            errors="replace",
+            timeout=TIMEOUT_SECONDS,
+            cwd=PROJECT_ROOT,
         )
 
         full_output = (
@@ -173,40 +291,78 @@ def run_body(body):
             + (process.stderr or "")
         )
 
+        log_path = (
+            OUTPUT_DIR / f"{body['name']}.log"
+        )
+
+        log_path.write_text(
+            full_output,
+            encoding="utf-8",
+        )
+
         if process.returncode != 0:
-            reason = "Generator failed"
 
-            for line in full_output.splitlines():
-                if "RuntimeError:" in line:
-                    reason = line.strip()
+            reason = extract_error(full_output)
 
-            return {
-                "name": body["name"],
-                "status": "FAIL",
-                "reason": reason,
-            }
+            expected_failure = (
+                body.get("expected_range_failure")
+                and "requested waist" in reason.lower()
+                and "target range" in reason.lower()
+                and not output_glb.exists()
+            )
 
-        actual = parse_final_measurements(full_output)
+            if expected_failure:
+                return {
+                    "name": body["name"],
+                    "status": "XFAIL",
+                    "reason": reason,
+                }
+
+            return failed_result(body, reason)
+
+        actual = parse_final_measurements(
+            full_output
+        )
 
         if actual is None:
-            return {
-                "name": body["name"],
-                "status": "FAIL",
-                "reason": "Could not parse final measurements",
-            }
+            return failed_result(
+                body,
+                "Could not parse final measurements",
+            )
+
+        if not validate_glb(output_glb):
+            return failed_result(
+                body,
+                "Missing or invalid GLB file",
+            )
 
         errors = {
-            key: abs(actual[key] - float(body[key]))
-            for key in ("height", "chest", "waist", "hips")
+            key: round(
+                abs(actual[key] - float(body[key])),
+                6,
+            )
+            for key in (
+                "height",
+                "chest",
+                "waist",
+                "hips",
+            )
         }
 
         max_error = max(errors.values())
 
         status = (
             "PASS"
-            if max_error <= 0.1
+            if max_error <= TOLERANCE_CM
             else "FAIL"
         )
+
+        # A previously unsupported range now works.
+        if (
+            status == "PASS"
+            and body.get("expected_range_failure")
+        ):
+            status = "XPASS"
 
         return {
             "name": body["name"],
@@ -214,96 +370,138 @@ def run_body(body):
             "actual": actual,
             "errors": errors,
             "max_error": max_error,
+            "file_size": output_glb.stat().st_size,
         }
 
     except subprocess.TimeoutExpired:
-        return {
-            "name": body["name"],
-            "status": "FAIL",
-            "reason": "Blender timeout",
-        }
+        return failed_result(
+            body,
+            "Blender timeout",
+        )
+
+    except OSError as error:
+        return failed_result(
+            body,
+            str(error),
+        )
 
     finally:
         measurements_path.unlink(missing_ok=True)
 
 
 # ============================================================
-# RUN TEST SUITE
-# ============================================================
-
-results = []
-
-for body in TEST_BODIES:
-    result = run_body(body)
-    results.append(result)
-
-    if result["status"] == "PASS":
-        print(
-            f"RESULT: PASS | "
-            f"max error = {result['max_error']:.3f} cm"
-        )
-    else:
-        print(
-            f"RESULT: FAIL | "
-            f"{result.get('reason', 'Measurement error')}"
-        )
-
-
-# ============================================================
 # SUMMARY
 # ============================================================
 
-print()
-print()
-print("=" * 90)
-print("VESTORA BODY ENGINE TEST SUMMARY")
-print("=" * 90)
+def print_summary(results):
+    print()
+    print("=" * 90)
+    print("VESTORA BODY ENGINE TEST SUMMARY")
+    print("=" * 90)
 
-print(
-    f"{'BODY':<20}"
-    f"{'STATUS':<10}"
-    f"{'HEIGHT':<12}"
-    f"{'CHEST':<12}"
-    f"{'WAIST':<12}"
-    f"{'HIPS':<12}"
-)
+    print(
+        f"{'BODY':<20}"
+        f"{'STATUS':<10}"
+        f"{'HEIGHT':<12}"
+        f"{'CHEST':<12}"
+        f"{'WAIST':<12}"
+        f"{'HIPS':<12}"
+    )
 
-print("-" * 90)
+    print("-" * 90)
 
-for result in results:
+    for result in results:
 
-    if result["status"] == "PASS":
+        errors = result.get("errors")
 
-        errors = result["errors"]
+        if errors:
+            print(
+                f"{result['name']:<20}"
+                f"{result['status']:<10}"
+                f"{errors['height']:<12.3f}"
+                f"{errors['chest']:<12.3f}"
+                f"{errors['waist']:<12.3f}"
+                f"{errors['hips']:<12.3f}"
+            )
 
-        print(
-            f"{result['name']:<20}"
-            f"{'PASS':<10}"
-            f"{errors['height']:<12.3f}"
-            f"{errors['chest']:<12.3f}"
-            f"{errors['waist']:<12.3f}"
-            f"{errors['hips']:<12.3f}"
+        else:
+            print(
+                f"{result['name']:<20}"
+                f"{result['status']:<10}"
+                f"{'-':<12}"
+                f"{'-':<12}"
+                f"{'-':<12}"
+                f"{'-':<12}"
+            )
+
+    print("=" * 90)
+
+    counts = {
+        status: sum(
+            result["status"] == status
+            for result in results
         )
-
-    else:
-
-        print(
-            f"{result['name']:<20}"
-            f"{'FAIL':<10}"
-            f"{'-':<12}"
-            f"{'-':<12}"
-            f"{'-':<12}"
-            f"{'-':<12}"
+        for status in (
+            "PASS",
+            "FAIL",
+            "XFAIL",
+            "XPASS",
         )
+    }
 
-print("=" * 90)
+    print()
+    print(f"PASSED           : {counts['PASS']}")
+    print(f"FAILED           : {counts['FAIL']}")
+    print(f"EXPECTED FAILURES: {counts['XFAIL']}")
+    print(f"UNEXPECTED PASSES: {counts['XPASS']}")
+    print(f"TOTAL            : {len(results)}")
 
-passed = sum(
-    result["status"] == "PASS"
-    for result in results
-)
+    print(f"\nLogs and models: {OUTPUT_DIR}")
 
-print()
-print(
-    f"PASSED: {passed}/{len(results)}"
-)
+    return counts
+
+
+# ============================================================
+# MAIN
+# ============================================================
+
+def main():
+    try:
+        validate_environment()
+
+    except FileNotFoundError as error:
+        print(error)
+        return 1
+
+    results = []
+
+    for body in TEST_BODIES:
+
+        result = run_body(body)
+
+        results.append(result)
+
+        if "max_error" in result:
+            print(
+                f"RESULT: {result['status']} | "
+                f"max error = "
+                f"{result['max_error']:.3f} cm"
+            )
+
+        else:
+            print(
+                f"RESULT: {result['status']} | "
+                f"{result.get('reason', 'Unknown error')}"
+            )
+
+    counts = print_summary(results)
+
+    if counts["FAIL"] or counts["XPASS"]:
+        return 1
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+    
