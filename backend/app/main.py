@@ -288,6 +288,7 @@ def generate_body(
             measurements_path = (
                 Path(temp_dir) / "measurements.json"
             )
+            result_path = Path(temp_dir) / "result.json"
 
             with measurements_path.open(
                 "w",
@@ -324,6 +325,9 @@ def generate_body(
 
                 "--output",
                 str(output_path),
+
+                "--result",
+                str(result_path),
             ]
 
             # --------------------------------------
@@ -408,6 +412,25 @@ def generate_body(
                     },
                 )
 
+            try:
+                with result_path.open("r", encoding="utf-8") as file:
+                    result_data = json.load(file)
+                actual_measurements = BodyMeasurements.model_validate(
+                    result_data["actual_measurements"]
+                ).model_dump()
+                measurement_errors = {
+                    key: abs(actual_measurements[key] - measurements_data[key])
+                    for key in measurements_data
+                }
+                if max(measurement_errors.values()) > 0.1:
+                    raise ValueError("Final measurements exceed tolerance")
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                logger.error("VESTORA: Invalid measurement result | ID=%s", body_id)
+                raise HTTPException(
+                    status_code=500,
+                    detail={"message": "Body Engine did not return valid final measurements", "body_id": body_id},
+                ) from error
+
         # ------------------------------------------
         # Successful generation
         # ------------------------------------------
@@ -429,6 +452,8 @@ def generate_body(
             ),
 
             "measurements": measurements_data,
+            "actual_measurements": actual_measurements,
+            "measurement_errors": measurement_errors,
         }
 
     # ----------------------------------------------

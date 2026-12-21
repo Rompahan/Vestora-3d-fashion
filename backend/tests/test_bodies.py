@@ -1,5 +1,5 @@
 import json
-import re
+import math
 import struct
 import subprocess
 import sys
@@ -34,6 +34,7 @@ OUTPUT_DIR = (
 )
 
 TOLERANCE_CM = 0.1
+MEASUREMENT_KEYS = ("height", "chest", "waist", "hips", "shoulders", "neck", "arm_length", "inseam")
 TIMEOUT_SECONDS = 180
 
 
@@ -87,6 +88,29 @@ TEST_BODIES = [
         "inseam": 92,
     },
     {
+        "name": "alternate_proportions",
+        "height": 175,
+        "chest": 90,
+        "waist": 78,
+        "hips": 92,
+        "shoulders": 44.5,
+        "neck": 37.5,
+        "arm_length": 58,
+        "inseam": 81,
+    },
+    {
+        "name": "shoulder_range_test",
+        "height": 175,
+        "chest": 90,
+        "waist": 78,
+        "hips": 92,
+        "shoulders": 80,
+        "neck": 39,
+        "arm_length": 62,
+        "inseam": 84,
+        "expected_range_failure": "shoulders",
+    },
+    {
         "name": "waist_range_test",
         "height": 190,
         "chest": 110,
@@ -96,7 +120,7 @@ TEST_BODIES = [
         "neck": 43,
         "arm_length": 68,
         "inseam": 92,
-        "expected_range_failure": True,
+        "expected_range_failure": "waist",
     },
 ]
 
@@ -138,32 +162,20 @@ def validate_environment():
 # RESULT PARSER
 # ============================================================
 
-def parse_final_measurements(output):
-    marker = "---------- POST-CALIBRATION CHECK ----------"
-
-    if marker not in output:
-        return None
-
-    section = output.rsplit(marker, 1)[1]
-
-    patterns = {
-        "height": r"Height\s*:\s*([\d.]+)\s*cm",
-        "waist": r"Waist\s*:\s*([\d.]+)\s*cm",
-        "chest": r"Chest\s*:\s*([\d.]+)\s*cm",
-        "hips": r"Hips\s*:\s*([\d.]+)\s*cm",
-    }
-
-    result = {}
-
-    for key, pattern in patterns.items():
-        match = re.search(pattern, section)
-
-        if not match:
+def read_final_measurements(path):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        actual = data["actual_measurements"]
+        reported_errors = data["measurement_errors"]
+        # The structured result is also consumed by FastAPI.
+        if set(actual) != set(MEASUREMENT_KEYS) or set(reported_errors) != set(MEASUREMENT_KEYS):
             return None
-
-        result[key] = float(match.group(1))
-
-    return result
+        actual = {key: float(actual[key]) for key in MEASUREMENT_KEYS}
+        if not all(math.isfinite(value) for value in actual.values()):
+            return None
+        return actual, reported_errors
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 # ============================================================
@@ -236,8 +248,11 @@ def run_body(body):
         OUTPUT_DIR / f"{body['name']}.glb"
     )
 
+    result_path = OUTPUT_DIR / f"{body['name']}.measurements.json"
+
     # Prevent stale files from passing validation.
     output_glb.unlink(missing_ok=True)
+    result_path.unlink(missing_ok=True)
 
     measurements = {
         key: value
@@ -272,6 +287,8 @@ def run_body(body):
         str(measurements_path),
         "--output",
         str(output_glb),
+        "--result",
+        str(result_path),
     ]
 
     try:
@@ -306,9 +323,10 @@ def run_body(body):
 
             expected_failure = (
                 body.get("expected_range_failure")
-                and "requested waist" in reason.lower()
+                and f"requested {body['expected_range_failure']}" in reason.lower()
                 and "target range" in reason.lower()
                 and not output_glb.exists()
+                and not result_path.exists()
             )
 
             if expected_failure:
@@ -320,15 +338,10 @@ def run_body(body):
 
             return failed_result(body, reason)
 
-        actual = parse_final_measurements(
-            full_output
-        )
-
-        if actual is None:
-            return failed_result(
-                body,
-                "Could not parse final measurements",
-            )
+        final_measurements = read_final_measurements(result_path)
+        if final_measurements is None:
+            return failed_result(body, "Missing or invalid final measurements")
+        actual, reported_errors = final_measurements
 
         if not validate_glb(output_glb):
             return failed_result(
@@ -341,13 +354,14 @@ def run_body(body):
                 abs(actual[key] - float(body[key])),
                 6,
             )
-            for key in (
-                "height",
-                "chest",
-                "waist",
-                "hips",
-            )
+            for key in MEASUREMENT_KEYS
         }
+
+        if any(
+            not math.isclose(float(reported_errors[key]), errors[key], abs_tol=0.000001)
+            for key in MEASUREMENT_KEYS
+        ):
+            return failed_result(body, "Incorrect reported measurement errors")
 
         max_error = max(errors.values())
 
@@ -399,42 +413,15 @@ def print_summary(results):
     print("VESTORA BODY ENGINE TEST SUMMARY")
     print("=" * 90)
 
-    print(
-        f"{'BODY':<20}"
-        f"{'STATUS':<10}"
-        f"{'HEIGHT':<12}"
-        f"{'CHEST':<12}"
-        f"{'WAIST':<12}"
-        f"{'HIPS':<12}"
-    )
-
-    print("-" * 90)
-
+    columns = "".join(f"{key.upper():<12}" for key in MEASUREMENT_KEYS)
+    print(f"{'BODY':<24}{'STATUS':<10}{columns}")
     for result in results:
-
-        errors = result.get("errors")
-
-        if errors:
-            print(
-                f"{result['name']:<20}"
-                f"{result['status']:<10}"
-                f"{errors['height']:<12.3f}"
-                f"{errors['chest']:<12.3f}"
-                f"{errors['waist']:<12.3f}"
-                f"{errors['hips']:<12.3f}"
-            )
-
-        else:
-            print(
-                f"{result['name']:<20}"
-                f"{result['status']:<10}"
-                f"{'-':<12}"
-                f"{'-':<12}"
-                f"{'-':<12}"
-                f"{'-':<12}"
-            )
-
-    print("=" * 90)
+        errors = result.get("errors", {})
+        values = "".join(
+            f"{errors[key]:<12.3f}" if key in errors else f"{'-':<12}"
+            for key in MEASUREMENT_KEYS
+        )
+        print(f"{result['name']:<24}{result['status']:<10}{values}")
 
     counts = {
         status: sum(
