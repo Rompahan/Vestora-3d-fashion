@@ -124,6 +124,8 @@ python -m uvicorn backend.app.main:app --reload
 python backend/tests/test_bodies.py
 ```
 
+Dressing Room поддерживает восемь параметров в сантиметрах. API возвращает исходные и фактически измеренные величины с погрешностями; при недостижимой комбинации параметров возвращается HTTP 422. Точные определения измерений описаны в [ARCHITECTURE.md](ARCHITECTURE.md).
+
 ## 🛠 Устранение неполадок
 
 - **CORS Error** — убедитесь, что адрес Frontend присутствует в `VESTORA_CORS_ORIGINS`.

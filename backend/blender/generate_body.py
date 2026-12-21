@@ -23,6 +23,8 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 
+from anthropometry import Anthropometry
+
 from measurement_engine import (
     measure_horizontal_circumference,
     measure_chest_circumference,
@@ -72,6 +74,8 @@ MEASUREMENTS_PATH = get_cli_argument(
 OUTPUT_PATH = get_cli_argument(
     "--output"
 )
+
+RESULT_PATH = get_cli_argument("--result")
 
 
 # Fallback for manual development
@@ -144,21 +148,14 @@ with open(
     measurements = json.load(file)
 
 
-requested_height = float(
-    measurements["height"]
+MEASUREMENT_KEYS = (
+    "height", "chest", "waist", "hips", "shoulders", "neck", "arm_length", "inseam"
 )
-
-requested_chest = float(
-    measurements["chest"]
-)
-
-requested_waist = float(
-    measurements["waist"]
-)
-
-requested_hips = float(
-    measurements["hips"]
-)
+requested = {key: float(measurements[key]) for key in MEASUREMENT_KEYS if key in measurements}
+requested_height = requested["height"]
+requested_chest = requested["chest"]
+requested_waist = requested["waist"]
+requested_hips = requested["hips"]
 
 
 print()
@@ -347,30 +344,8 @@ WAIST_DECR_TARGET = (
 
 
 def get_waist_measurement_z():
-
-    """
-    Temporary VESTORA waist landmark.
-
-    1.085 m was established experimentally for
-    approximately 182 cm body height.
-
-    Scale it relative to generated height.
-
-    IMPORTANT:
-    This is temporary until the final anatomical
-    measurement-landmark system is implemented.
-    """
-
-    reference_height = 181.97
-    reference_z = 1.085
-
-    current_height = get_height_cm()
-
-    return (
-        reference_z *
-        current_height /
-        reference_height
-    )
+    """Locate the waist on the evaluated torso as leg proportions change."""
+    return _get_evaluated_vertex_group_z(obj, "joint-spine-3")
 
 
 def set_waist_targets(
@@ -1243,140 +1218,169 @@ def calibrate_hips(
     }
 
 # ==================================================
-# GENERATE BODY
+# ADDITIONAL ANTHROPOMETRIC CALIBRATION
 # ==================================================
 
-height_result = calibrate_height(
-    requested_height
-)
+anthropometry = Anthropometry(obj)
+TOLERANCE_CM = 0.1
+# Calibrate a little more tightly to leave room for measurement interactions.
+SEARCH_TOLERANCE_CM = 0.04
 
-waist_result = calibrate_waist(
-    requested_waist
-)
+def load_measurement_targets(names):
+    for name in names:
+        for direction in ("incr", "decr"):
+            target = f"{name}-{direction}"
+            if not TargetService.has_target(obj, target):
+                path = TargetService.target_full_path(target)
+                if not path:
+                    raise RuntimeError(f"VESTORA: Measurement target not found: {target}")
+                TargetService.load_target(obj, path, name=target, weight=0.0)
 
-chest_result = calibrate_chest(
-    requested_chest
-)
 
-hips_result = calibrate_hips(
-    requested_hips
-)
+def set_measurement_targets(names, value):
+    for name in names:
+        TargetService.set_target_value(obj, f"{name}-incr", max(0.0, value))
+        TargetService.set_target_value(obj, f"{name}-decr", max(0.0, -value))
+    bpy.context.view_layer.update()
 
-print()
-print("========== BODY REFINEMENT ==========")
 
-REFINEMENT_TOLERANCE_CM = 0.1
-MAX_REFINEMENT_PASSES = 5
-
-for refinement_pass in range(
-    1,
-    MAX_REFINEMENT_PASSES + 1
-):
-
-    print()
-    print(
-        f"---------- REFINEMENT PASS "
-        f"{refinement_pass} ----------"
-    )
-
-    waist_error = abs(
-        measure_waist() - requested_waist
-    )
-
-    chest_error = abs(
-        measure_chest() - requested_chest
-    )
-
-    hips_error = abs(
-        measure_hips() - requested_hips
-    )
-
-    print(
-        f"Before pass | "
-        f"waist={waist_error:.3f} cm | "
-        f"chest={chest_error:.3f} cm | "
-        f"hips={hips_error:.3f} cm"
-    )
-
-    if max(
-        waist_error,
-        chest_error,
-        hips_error
-    ) <= REFINEMENT_TOLERANCE_CM:
-
-        print(
-            "VESTORA: Measurements converged."
+def calibrate_morph(name, target_cm, measure, apply):
+    """Search between signed MPFB morph weights, checking both endpoints."""
+    neutral = apply(0.0)
+    samples = [(0.0, neutral)]
+    if abs(neutral - target_cm) <= SEARCH_TOLERANCE_CM:
+        return neutral
+    for weight in (-1.0, 1.0):
+        samples.append((weight, apply(weight)))
+    samples.sort(key=lambda sample: sample[1])
+    best_weight, best_measurement = min(samples, key=lambda sample: abs(sample[1] - target_cm))
+    if abs(best_measurement - target_cm) <= SEARCH_TOLERANCE_CM:
+        return apply(best_weight)
+    if not samples[0][1] <= target_cm <= samples[-1][1]:
+        apply(best_weight)
+        if abs(best_measurement - target_cm) <= TOLERANCE_CM:
+            return measure()
+        raise RuntimeError(
+            f"VESTORA: Requested {name} {target_cm:.2f} cm exceeds current target range "
+            f"({samples[0][1]:.2f}–{samples[-1][1]:.2f} cm)."
         )
 
+    lower, upper = next(
+        (low, high)
+        for low, high in zip(samples, samples[1:])
+        if low[1] <= target_cm <= high[1]
+    )
+    for _ in range(20):
+        weight = (lower[0] + upper[0]) / 2.0
+        actual = apply(weight)
+        if abs(actual - target_cm) < abs(best_measurement - target_cm):
+            best_weight, best_measurement = weight, actual
+        if abs(actual - target_cm) <= SEARCH_TOLERANCE_CM:
+            break
+        if actual < target_cm:
+            lower = (weight, actual)
+        else:
+            upper = (weight, actual)
+    apply(best_weight)
+    return measure()
+
+
+SHOULDER_TARGETS = ("measure-shoulder-dist",)
+NECK_TARGETS = ("measure-neck-circ",)
+ARM_TARGETS = ("measure-upperarm-length", "measure-lowerarm-length")
+LEG_TARGETS = ("measure-upperleg-height", "measure-lowerleg-height")
+
+for targets in (SHOULDER_TARGETS, NECK_TARGETS, ARM_TARGETS, LEG_TARGETS):
+    load_measurement_targets(targets)
+
+
+def calibrate_new_measurement(name, target_names, measure):
+    def apply(weight):
+        set_measurement_targets(target_names, weight)
+        return measure()
+    return calibrate_morph(name, requested[name], measure, apply)
+
+
+def calibrate_height_and_inseam():
+    # Leg targets extend/shorten the legs, also changing total stature.
+    # Compensate with the global height morph for every evaluated leg weight.
+    def apply(weight):
+        set_measurement_targets(LEG_TARGETS, weight)
+        calibrate_height(requested_height, SEARCH_TOLERANCE_CM)
+        return anthropometry.inseam()
+    calibrate_morph("inseam", requested["inseam"], anthropometry.inseam, apply)
+
+
+def measure_all():
+    return {
+        "height": get_height_cm(),
+        "chest": measure_chest(),
+        "waist": measure_waist(),
+        "hips": measure_hips(),
+        "shoulders": anthropometry.shoulders(),
+        "neck": anthropometry.neck(),
+        "arm_length": anthropometry.arm_length(),
+        "inseam": anthropometry.inseam(),
+    }
+
+
+# Older standalone CLI files may contain only the original four measurements.
+# Keep the natural proportions at the requested stature for omitted fields.
+additional_measurements = {
+    "shoulders": anthropometry.shoulders,
+    "neck": anthropometry.neck,
+    "arm_length": anthropometry.arm_length,
+    "inseam": anthropometry.inseam,
+}
+if any(key not in requested for key in additional_measurements):
+    calibrate_height(requested_height, SEARCH_TOLERANCE_CM)
+    for key, measure in additional_measurements.items():
+        if key not in requested:
+            requested[key] = measure()
+
+# Solve stature and leg proportions first; shoulder/arm/neck targets may affect
+# the torso circumference. Then refine all eight against the evaluated mesh.
+calibrate_height_and_inseam()
+calibrate_new_measurement("shoulders", SHOULDER_TARGETS, anthropometry.shoulders)
+calibrate_new_measurement("arm_length", ARM_TARGETS, anthropometry.arm_length)
+calibrate_new_measurement("neck", NECK_TARGETS, anthropometry.neck)
+calibrate_waist(requested_waist, SEARCH_TOLERANCE_CM)
+calibrate_chest(requested_chest, SEARCH_TOLERANCE_CM)
+calibrate_hips(requested_hips, SEARCH_TOLERANCE_CM)
+
+for refinement_pass in range(8):
+    actual = measure_all()
+    errors = {key: abs(actual[key] - requested[key]) for key in MEASUREMENT_KEYS}
+    print(f"REFINEMENT PASS {refinement_pass + 1}: {errors}")
+    if max(errors.values()) <= TOLERANCE_CM:
         break
+    if errors["height"] > TOLERANCE_CM or errors["inseam"] > TOLERANCE_CM:
+        calibrate_height_and_inseam()
+    if errors["shoulders"] > TOLERANCE_CM:
+        calibrate_new_measurement("shoulders", SHOULDER_TARGETS, anthropometry.shoulders)
+    if errors["arm_length"] > TOLERANCE_CM:
+        calibrate_new_measurement("arm_length", ARM_TARGETS, anthropometry.arm_length)
+    if errors["neck"] > TOLERANCE_CM:
+        calibrate_new_measurement("neck", NECK_TARGETS, anthropometry.neck)
+    if errors["waist"] > TOLERANCE_CM:
+        calibrate_waist(requested_waist, SEARCH_TOLERANCE_CM)
+    if errors["chest"] > TOLERANCE_CM:
+        calibrate_chest(requested_chest, SEARCH_TOLERANCE_CM)
+    if errors["hips"] > TOLERANCE_CM:
+        calibrate_hips(requested_hips, SEARCH_TOLERANCE_CM)
 
-    # Recalibrate only measurements
-    # currently outside tolerance.
-
-    if waist_error > REFINEMENT_TOLERANCE_CM:
-        waist_result = calibrate_waist(
-            requested_waist
-        )
-
-    if chest_error > REFINEMENT_TOLERANCE_CM:
-        chest_result = calibrate_chest(
-            requested_chest
-        )
-
-    if hips_error > REFINEMENT_TOLERANCE_CM:
-        hips_result = calibrate_hips(
-            requested_hips
-        )
-
-else:
-    print()
-    print(
-        "VESTORA WARNING: Refinement reached "
-        "maximum number of passes."
-    )
-
-print()
+actual = measure_all()
+errors = {key: abs(actual[key] - requested[key]) for key in MEASUREMENT_KEYS}
 print("---------- POST-CALIBRATION CHECK ----------")
+for key in MEASUREMENT_KEYS:
+    print(f"{key.replace('_', ' ').title()} : {actual[key]:.4f} cm (requested {requested[key]:.2f})")
 
-final_height_check = get_height_cm()
-final_waist_check = measure_waist()
-final_chest_check = measure_chest()
-final_hips_check = measure_hips()
-
-print(
-    f"Height : {final_height_check:.2f} cm "
-    f"(requested {requested_height:.2f})"
-)
-
-print(
-    f"Waist  : {final_waist_check:.2f} cm "
-    f"(requested {requested_waist:.2f})"
-)
-
-print(
-    f"Chest  : {final_chest_check:.2f} cm "
-    f"(requested {requested_chest:.2f})"
-)
-
-print(
-    f"Hips   : {final_hips_check:.2f} cm "
-    f"(requested {requested_hips:.2f})"
-)
-
-print(
-    f"Waist drift : "
-    f"{final_waist_check - requested_waist:+.3f} cm"
-)
-
-print(
-    f"Chest drift : "
-    f"{final_chest_check - requested_chest:+.3f} cm"
-)
-
-print(
-    f"Hips drift  : "
-    f"{final_hips_check - requested_hips:+.3f} cm"
-)
+if max(errors.values()) > TOLERANCE_CM:
+    worst = max(errors, key=errors.get)
+    raise RuntimeError(
+        f"VESTORA: Requested {worst} could not reach tolerance within the target range "
+        f"(requested {requested[worst]:.2f} cm, actual {actual[worst]:.2f} cm)."
+    )
 
 # ==================================================
 # CLEAN GLB EXPORT
@@ -1486,42 +1490,8 @@ print(
 # RESULT
 # ==================================================
 
-print()
-print("==============================================")
-print("              VESTORA RESULT")
-print("==============================================")
+if RESULT_PATH:
+    with open(RESULT_PATH, "w", encoding="utf-8") as file:
+        json.dump({"actual_measurements": actual, "measurement_errors": errors}, file)
 
-print(
-    f"Height : "
-    f"{height_result['actual']:.2f} cm "
-    f"(requested "
-    f"{height_result['requested']:.2f})"
-)
-
-print(
-    f"Waist  : "
-    f"{waist_result['actual']:.2f} cm "
-    f"(requested "
-    f"{waist_result['requested']:.2f})"
-)
-
-print(
-    f"Height error : "
-    f"{height_result['error']:.3f} cm"
-)
-
-print(
-    f"Waist error  : "
-    f"{waist_result['error']:.3f} cm"
-)
-
-print(
-    f"GLB : {OUTPUT_PATH}"
-)
-
-print("==============================================")
-print()
-
-print(
-    "VESTORA: Body generated successfully."
-)
+print("VESTORA: Body generated successfully.")

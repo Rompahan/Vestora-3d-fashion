@@ -48,12 +48,30 @@ function Loader() {
   )
 }
 
+const measurementFields = [
+  { key: 'height', label: 'Height', initial: '175', min: 100, max: 250 },
+  { key: 'chest', label: 'Chest', initial: '100', min: 40, max: 200 },
+  { key: 'waist', label: 'Waist', initial: '85', min: 40, max: 200 },
+  { key: 'hips', label: 'Hips', initial: '98', min: 40, max: 200 },
+  { key: 'shoulders', label: 'Shoulder width', initial: '46', min: 20, max: 100 },
+  { key: 'neck', label: 'Neck', initial: '39', min: 20, max: 100 },
+  { key: 'arm_length', label: 'Arm length', initial: '62', min: 20, max: 120 },
+  { key: 'inseam', label: 'Inseam', initial: '84', min: 30, max: 150 },
+] as const
+
+type MeasurementKey = typeof measurementFields[number]['key']
+type MeasurementInputs = Record<MeasurementKey, string>
+type Measurements = Record<MeasurementKey, number>
+
+const defaultMeasurements = Object.fromEntries(
+  measurementFields.map(({ key, initial }) => [key, initial])
+) as MeasurementInputs
+
 function DressingRoom() {
   const [activeGarment, setActiveGarment] = useState('/ShirtModel.glb')
   const [name, setName] = useState('')
-  const [height, setHeight] = useState('175')
-  const [chest, setChest] = useState('100')
-  const [waist, setWaist] = useState('85')
+  const [measurements, setMeasurements] = useState<MeasurementInputs>(defaultMeasurements)
+  const [actualMeasurements, setActualMeasurements] = useState<Measurements | null>(null)
   const [bodyModelUrl, setBodyModelUrl] = useState('/avatar.glb')
   const [isBodyGenerating, setIsBodyGenerating] = useState(false)
   const [bodyError, setBodyError] = useState<string | null>(null)
@@ -70,8 +88,18 @@ function DressingRoom() {
   ]
 
   const handleGenerateBody = async () => {
-    setIsBodyGenerating(true)
     setBodyError(null)
+    const payload = Object.fromEntries(
+      measurementFields.map(({ key }) => [key, Number(measurements[key])])
+    ) as Measurements
+    const invalid = measurementFields.find(({ key, min, max }) =>
+      !Number.isFinite(payload[key]) || payload[key] <= min || payload[key] >= max
+    )
+    if (invalid) {
+      setBodyError(invalid.label + ' must be between ' + invalid.min + ' and ' + invalid.max + ' cm')
+      return
+    }
+    setIsBodyGenerating(true)
 
     try {
       const response = await fetch(
@@ -81,18 +109,7 @@ function DressingRoom() {
           headers: {
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({
-            height: Number(height),
-            chest: Number(chest),
-            waist: Number(waist),
-
-            // Временно, пока этих inputs ещё нет в UI
-            hips: 98,
-            shoulders: 46,
-            neck: 39,
-            arm_length: 62,
-            inseam: 84,
-          }),
+          body: JSON.stringify(payload),
         }
       )
 
@@ -112,6 +129,7 @@ function DressingRoom() {
         apiBaseUrl + data.model_url
 
       setBodyModelUrl(fullModelUrl)
+      setActualMeasurements(data.actual_measurements ?? null)
 
       console.log(
         'VESTORA body generated:',
@@ -171,10 +189,28 @@ function DressingRoom() {
             <h3 className="text-[11px] font-bold text-gray-500 mb-4 uppercase tracking-widest">Avatar Dimensions</h3>
             <div className="space-y-3">
               <input type="text" placeholder="Client Name" value={name} onChange={(e) => setName(e.target.value)} className="w-full bg-white/5 border border-white/10 px-4 py-3 rounded-2xl text-sm focus:outline-none focus:border-[#D8B4FE] transition-colors" />
-              <div className="flex gap-2">
-                <input type="number" placeholder="Height" value={height} onChange={(e) => setHeight(e.target.value)} className="w-1/3 bg-white/5 border border-white/10 px-4 py-3 rounded-2xl text-sm text-center focus:outline-none focus:border-[#D8B4FE] transition-colors" />
-                <input type="number" placeholder="Chest" value={chest} onChange={(e) => setChest(e.target.value)} className="w-1/3 bg-white/5 border border-white/10 px-4 py-3 rounded-2xl text-sm text-center focus:outline-none focus:border-[#D8B4FE] transition-colors" />
-                <input type="number" placeholder="Waist" value={waist} onChange={(e) => setWaist(e.target.value)} className="w-1/3 bg-white/5 border border-white/10 px-4 py-3 rounded-2xl text-sm text-center focus:outline-none focus:border-[#D8B4FE] transition-colors" />
+              <div className="grid grid-cols-2 gap-3">
+                {measurementFields.map(({ key, label, min, max }) => (
+                  <label key={key} className="flex flex-col gap-1 text-xs text-gray-300">
+                    {label} <span className="sr-only">in centimeters</span>
+                    <div className="relative">
+                      <input
+                        type="number"
+                        step="0.1"
+                        min={min + 0.1}
+                        max={max - 0.1}
+                        required
+                        value={measurements[key]}
+                        onChange={(event) => setMeasurements(previous => ({
+                          ...previous,
+                          [key]: event.target.value,
+                        }))}
+                        className="w-full bg-white/5 border border-white/10 pl-3 pr-8 py-3 rounded-2xl text-sm text-white focus:outline-none focus:border-[#D8B4FE] transition-colors"
+                      />
+                      <span className="pointer-events-none absolute right-3 top-3 text-xs text-gray-500">cm</span>
+                    </div>
+                  </label>
+                ))}
               </div>
               <button
   onClick={handleGenerateBody}
@@ -205,6 +241,19 @@ function DressingRoom() {
     {bodyError}
   </p>
 )}
+              {actualMeasurements && (
+                <div className="space-y-2 pt-2" aria-label="Generated body measurements">
+                  <p className="text-xs font-semibold text-gray-300">Generated body (cm)</p>
+                  <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs text-gray-400">
+                    {measurementFields.map(({ key, label }) => (
+                      <div key={key} className="flex justify-between gap-1">
+                        <dt>{label}</dt>
+                        <dd className="text-white">{actualMeasurements[key]?.toFixed(2)}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </div>
+              )}
             </div>
           </div>
 
