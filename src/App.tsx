@@ -1,90 +1,18 @@
-import React, { Suspense, useState, useEffect, useLayoutEffect } from 'react'
+import React, { Suspense, useState, useLayoutEffect } from 'react'
 import { Canvas } from '@react-three/fiber'
 import { OrbitControls, useGLTF } from '@react-three/drei'
 import { BrowserRouter as Router, Routes, Route } from 'react-router-dom'
 import * as THREE from 'three'
 import Landing from './Landing'
 
-function StandardAvatarModel({
-  modelPath,
-  position,
-  scale,
-  rotation,
-  customTexture,
-  normalize = true
-}: any) {
-  const gltf = useGLTF(modelPath) as any
-  const clonedScene = React.useMemo(() => (gltf.scene ? gltf.scene.clone() : null), [gltf, modelPath])
+const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000').trim().replace(/\/+$/, '')
 
-  // Task 1: Bounding box normalization & centering (Giant models fix)
-  useLayoutEffect(() => {
-    if (!clonedScene) return
-
-    // Reset transforms before measuring
-    clonedScene.scale.set(1, 1, 1)
-    clonedScene.position.set(0, 0, 0)
-
-    if (!normalize) {
-    return
-  }
-
-    const box = new THREE.Box3().setFromObject(clonedScene)
-    const size = new THREE.Vector3()
-    box.getSize(size)
-    const center = new THREE.Vector3()
-    box.getCenter(center)
-
-    if (size.y > 0) {
-      const targetHeight = 1.6 // Human height units (~1.5 - 1.8)
-      const scaleFactor = targetHeight / size.y
-
-      clonedScene.scale.set(scaleFactor, scaleFactor, scaleFactor)
-      clonedScene.position.set(
-        -center.x * scaleFactor,
-        -center.y * scaleFactor,
-        -center.z * scaleFactor
-      )
-    }
-  }, [clonedScene])
-
-  // Task 2: AI Photo to 3D texture loading & mapping
-  useEffect(() => {
-    if (!clonedScene || !customTexture) return
-
-    const loader = new THREE.TextureLoader()
-    loader.load(customTexture, (texture) => {
-      texture.colorSpace = THREE.SRGBColorSpace
-      texture.needsUpdate = true
-
-      clonedScene.traverse((child: any) => {
-        if (child.isMesh) {
-          if (Array.isArray(child.material)) {
-            child.material.forEach((mat: any) => {
-              mat.map = texture
-              mat.needsUpdate = true
-            })
-          } else if (child.material) {
-            child.material.map = texture
-            child.material.needsUpdate = true
-          }
-        }
-      })
-    })
-  }, [clonedScene, customTexture])
-
-  if (!clonedScene) return null
-  return (
-    <group position={position} scale={scale} rotation={rotation}>
-      <primitive object={clonedScene} />
-    </group>
-  )
-}
 function GeneratedBodyModel({ modelPath }: { modelPath: string }) {
   const gltf = useGLTF(modelPath) as any
 
   const scene = React.useMemo(
     () => gltf.scene.clone(true),
-    [gltf.scene, modelPath]
+    [gltf.scene]
   )
 
   useLayoutEffect(() => {
@@ -127,8 +55,8 @@ function DressingRoom() {
   const [chest, setChest] = useState('100')
   const [waist, setWaist] = useState('85')
   const [bodyModelUrl, setBodyModelUrl] = useState('/avatar.glb')
-const [isBodyGenerating, setIsBodyGenerating] = useState(false)
-const [bodyError, setBodyError] = useState<string | null>(null)
+  const [isBodyGenerating, setIsBodyGenerating] = useState(false)
+  const [bodyError, setBodyError] = useState<string | null>(null)
 
   // AI Garment Generator states
   const [customTexture, setCustomTexture] = useState<string | null>(null)
@@ -141,66 +69,66 @@ const [bodyError, setBodyError] = useState<string | null>(null)
     { id: 'jacket', name: 'Jacket', path: '/JacketModel.glb', pos: [0, -1.5, 0], scale: 1.0 }
   ]
 
-  const currentGarment = catalog.find(i => i.path === activeGarment) || catalog[0]
+  const handleGenerateBody = async () => {
+    setIsBodyGenerating(true)
+    setBodyError(null)
 
-const handleGenerateBody = async () => {
-  setIsBodyGenerating(true)
-  setBodyError(null)
+    try {
+      const response = await fetch(
+        apiBaseUrl + '/api/body/generate',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            height: Number(height),
+            chest: Number(chest),
+            waist: Number(waist),
 
-  try {
-    const response = await fetch(
-      'http://127.0.0.1:8000/api/body/generate',
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          height: Number(height),
-          chest: Number(chest),
-          waist: Number(waist),
-
-          // Временно, пока этих inputs ещё нет в UI
-          hips: 98,
-          shoulders: 46,
-          neck: 39,
-          arm_length: 62,
-          inseam: 84,
-        }),
-      }
-    )
-
-    const data = await response.json()
-
-    if (!response.ok) {
-      throw new Error(
-        data?.detail?.message ||
-        data?.detail ||
-        'Body generation failed'
+            // Временно, пока этих inputs ещё нет в UI
+            hips: 98,
+            shoulders: 46,
+            neck: 39,
+            arm_length: 62,
+            inseam: 84,
+          }),
+        }
       )
+
+      const data = await response.json()
+
+      if (!response.ok) {
+        const detail = data?.detail
+        const message = Array.isArray(detail)
+          ? detail.map((error) => error.msg).join('; ')
+          : typeof detail === 'string'
+            ? detail
+            : detail?.message
+        throw new Error(message || 'Body generation failed')
+      }
+
+      const fullModelUrl =
+        apiBaseUrl + data.model_url
+
+      setBodyModelUrl(fullModelUrl)
+
+      console.log(
+        'VESTORA body generated:',
+        data
+      )
+    } catch (error) {
+      console.error(error)
+
+      setBodyError(
+        error instanceof Error
+          ? error.message
+          : 'Body generation failed'
+      )
+    } finally {
+      setIsBodyGenerating(false)
     }
-
-    const fullModelUrl =
-      `http://127.0.0.1:8000${data.model_url}`
-
-    setBodyModelUrl(fullModelUrl)
-
-    console.log(
-      'VESTORA body generated:',
-      data
-    )
-  } catch (error) {
-    console.error(error)
-
-    setBodyError(
-      error instanceof Error
-        ? error.message
-        : 'Body generation failed'
-    )
-  } finally {
-    setIsBodyGenerating(false)
   }
-}
 
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
@@ -371,16 +299,6 @@ const handleGenerateBody = async () => {
            <GeneratedBodyModel
   modelPath={bodyModelUrl}
 />
-            {/* <StandardAvatarModel
-  modelPath={activeGarment}
-  position={currentGarment.pos}
-  scale={[
-    currentGarment.scale,
-    currentGarment.scale,
-    currentGarment.scale
-  ]}
-  customTexture={customTexture}
-/> */}
           </Suspense>
           <OrbitControls
   makeDefault

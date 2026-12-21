@@ -16,7 +16,7 @@ VESTORA соединяет веб-интерфейс с мощностями Ble
 
 - **API**: `backend/app/main.py`.
 - **Процесс**: Запускает Blender как `subprocess`.
-- **Конфигурация**: Путь к Blender (`BLENDER_EXECUTABLE`) может требовать ручной настройки под вашу систему.
+- **Конфигурация**: `BLENDER_EXECUTABLE` переопределяет автоматически определяемый путь к Blender, `VESTORA_CORS_ORIGINS` задаёт разрешённые адреса Frontend, а `VITE_API_BASE_URL` задаёт адрес API для запросов и загрузки 3D-моделей.
 
 ## 3. Body Engine (Blender + MPFB2)
 

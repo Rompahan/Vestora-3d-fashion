@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import struct
 import subprocess
 import tempfile
@@ -34,6 +35,17 @@ BLENDER_EXECUTABLE = get_blender_executable()
 
 GENERATION_TIMEOUT = 180
 
+DEFAULT_CORS_ORIGINS = (
+    "http://localhost:5173,http://127.0.0.1:5173,"
+    "http://localhost:4173,http://127.0.0.1:4173"
+)
+
+CORS_ORIGINS = [
+    origin.strip()
+    for origin in os.environ.get("VESTORA_CORS_ORIGINS", DEFAULT_CORS_ORIGINS).split(",")
+    if origin.strip()
+]
+
 GENERATED_DIR.mkdir(
     parents=True,
     exist_ok=True,
@@ -62,10 +74,7 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-    ],
+    allow_origins=CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
