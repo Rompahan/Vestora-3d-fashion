@@ -13,6 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from backend.blender_config import get_blender_executable
+from backend.blender.garment_profiles import GARMENT_PROFILES
 
 
 # ==================================================
@@ -30,6 +31,8 @@ GENERATED_DIR = BACKEND_DIR / "generated"
 BASE_HUMAN_PATH = BLENDER_DIR / "base_human.blend"
 
 GENERATE_SCRIPT_PATH = BLENDER_DIR / "generate_body.py"
+FIT_SCRIPT_PATH = BLENDER_DIR / "fit_garment.py"
+GARMENT_DIR = PROJECT_ROOT / "public"
 
 BLENDER_EXECUTABLE = get_blender_executable()
 
@@ -246,6 +249,11 @@ def health():
             engine_status.values()
         ),
         "components": engine_status,
+        "garment_fitting_ready": (
+            BLENDER_EXECUTABLE.is_file()
+            and FIT_SCRIPT_PATH.is_file()
+            and all((GARMENT_DIR / profile["file"]).is_file() for profile in GARMENT_PROFILES.values())
+        ),
     }
 
 
@@ -514,3 +522,100 @@ def generate_body(
                     "incomplete GLB | ID=%s",
                     body_id,
                 )
+
+# ==================================================
+# GARMENT FITTING
+# ==================================================
+
+class GarmentFitRequest(BaseModel):
+    body_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    garment_id: str
+
+
+def has_fitting_landmarks(path: Path) -> bool:
+    """Check for versioned geometry anchors in the body GLB JSON chunk."""
+    try:
+        with path.open("rb") as file:
+            file.seek(12)
+            length, chunk_type = struct.unpack("<II", file.read(8))
+            if chunk_type != 0x4E4F534A or length > path.stat().st_size - 20:
+                return False
+            document = json.loads(file.read(length))
+        for node in document.get("nodes", []):
+            raw = node.get("extras", {}).get("vestora_fitting_landmarks")
+            if isinstance(raw, str) and json.loads(raw).get("version") == 1:
+                return True
+    except (OSError, ValueError, TypeError, AttributeError, struct.error):
+        return False
+    return False
+
+
+@app.post("/api/garment/fit")
+def fit_garment(request: GarmentFitRequest):
+    profile = GARMENT_PROFILES.get(request.garment_id)
+    if profile is None:
+        raise HTTPException(status_code=422, detail="Unknown garment")
+
+    body_path = GENERATED_DIR / f"body_{request.body_id}.glb"
+    if not validate_glb(body_path):
+        raise HTTPException(status_code=404, detail="Generated avatar not found")
+    if not has_fitting_landmarks(body_path):
+        raise HTTPException(status_code=409, detail="Regenerate the avatar to enable garment fitting")
+
+    garment_path = GARMENT_DIR / profile["file"]
+    if not all(path.is_file() for path in (BLENDER_EXECUTABLE, FIT_SCRIPT_PATH, garment_path)):
+        raise HTTPException(status_code=503, detail="Garment fitting engine is not configured")
+
+    fit_id = uuid.uuid4().hex
+    output_path = GENERATED_DIR / f"garment_{fit_id}.glb"
+    try:
+        # Keep in-progress files private to this request. Publish the completed
+        # GLB atomically only after validation and quality reporting.
+        with tempfile.TemporaryDirectory(prefix="fitting_", dir=GENERATED_DIR) as temp_dir:
+            temporary_glb = Path(temp_dir) / "fitted.glb"
+            result_path = Path(temp_dir) / "fit.json"
+            command = [
+                str(BLENDER_EXECUTABLE),
+                "--background",
+                "--factory-startup",
+                "--python-exit-code", "1",
+                "--python", str(FIT_SCRIPT_PATH),
+                "--",
+                "--body", str(body_path),
+                "--garment", str(garment_path),
+                "--garment-id", request.garment_id,
+                "--output", str(temporary_glb),
+                "--result", str(result_path),
+            ]
+            result = subprocess.run(
+                command, capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=GENERATION_TIMEOUT, cwd=PROJECT_ROOT,
+            )
+            if result.returncode != 0 or not validate_glb(temporary_glb):
+                logger.error("VESTORA: Fitting failed | ID=%s\n%s", fit_id,
+                             (result.stdout + result.stderr)[-10000:])
+                raise HTTPException(status_code=500, detail="Garment fitting failed")
+
+            with result_path.open("r", encoding="utf-8") as file:
+                metrics = json.load(file)
+            required = ("vertices", "initial_penetrations", "remaining_penetrations", "surface_intersections")
+            if any(type(metrics.get(key)) is not int or metrics[key] < 0 for key in required):
+                raise ValueError("Invalid fitting metrics")
+            if not metrics["vertices"] or metrics["remaining_penetrations"] > metrics["vertices"]:
+                raise ValueError("Invalid fitting vertex counts")
+            temporary_glb.replace(output_path)
+
+    except subprocess.TimeoutExpired:
+        raise HTTPException(status_code=504, detail="Garment fitting timed out")
+    except (OSError, ValueError, TypeError, AttributeError) as error:
+        logger.exception("VESTORA: Fitting system error | ID=%s", fit_id)
+        raise HTTPException(status_code=500, detail="Garment fitting system error") from error
+
+    return {
+        "success": True,
+        "fit_id": fit_id,
+        "body_id": request.body_id,
+        "garment_id": request.garment_id,
+        "model_url": f"/generated/{output_path.name}",
+        "fit_metrics": metrics,
+    }
