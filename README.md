@@ -54,44 +54,81 @@ vestora-mvp-clean/
 ### 1. Установка Frontend
 Если вы работаете **только над Landing Page**, вам **не обязательно** устанавливать Blender и Python.
 
-```bash
-# Установка зависимостей (npm или bun)
-npm install
+Из корня репозитория с Node.js (22.12+ или 24+) выполните:
 
-# Запуск в режиме разработки
+```bash
+npm ci
 npm run dev
 ```
-Фронтенд будет доступен по адресу: `http://localhost:5173`
+
+Фронтенд будет доступен по адресу `http://localhost:5173`.
+
+Для проверки production-сборки используйте `npm run build`, `npm run lint` и `npm run preview`.
 
 ### 2. Установка Backend (необязательно для Frontend-задач)
+
 Для полной работы Body Engine требуются:
-- Python 3.11
-- Blender 4.5 LTS (путь по умолчанию: `C:\Program Files\Blender Foundation\Blender 4.5\blender.exe`)
+
+- Python 3.11+
+- Blender 4.5 LTS
+- Установленный и включённый в Blender плагин MPFB2
+
+Все команды ниже выполняются **из корня репозитория**.
+
+macOS/Linux:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r backend/requirements.txt
+python -m uvicorn backend.app.main:app --reload
+```
+
+Windows (PowerShell):
 
 ```powershell
-cd backend
 python -m venv .venv
-# Активация в PowerShell:
 .\.venv\Scripts\Activate.ps1
-
-# Установка базовых зависимостей (requirements.txt пока отсутствует):
-pip install fastapi uvicorn pydantic
+python -m pip install -r backend/requirements.txt
+python -m uvicorn backend.app.main:app --reload
 ```
 
-**Важно:** Если Blender установлен в другую папку, обновите путь в `backend/app/main.py` (переменная `BLENDER_EXECUTABLE`).
+API будет доступно по адресу `http://127.0.0.1:8000`. Проверьте состояние движка на `http://127.0.0.1:8000/api/health` и документацию API на `http://127.0.0.1:8000/docs`.
 
-Запуск API:
+### 3. Конфигурация
+
+По умолчанию Frontend обращается к локальному API. Для другого окружения скопируйте `.env.example` в `.env.local` в корне репозитория и установите `VITE_API_BASE_URL` в адрес API. Например, `https://api.example.com`. Пустое значение поддерживает проксирование API и моделей через домен Frontend. Перезапустите Vite после изменения переменной, для production требуется повторная сборка.
+
+Backend читает следующие переменные окружения при запуске:
+
+| Переменная | Назначение |
+| --- | --- |
+| `BLENDER_EXECUTABLE` | Необязательный абсолютный путь к Blender. По умолчанию определяется по ОС или через PATH. |
+| `VESTORA_CORS_ORIGINS` | Разрешённые адреса Frontend через запятую. По умолчанию localhost и 127.0.0.1 на портах 5173 и 4173. |
+
+Пример для macOS/Linux:
+
 ```bash
-# Из папки backend
-python -m uvicorn app.main:app --reload
+export VESTORA_CORS_ORIGINS="http://localhost:5173,https://vestora.example.com"
+export BLENDER_EXECUTABLE="/Applications/Blender.app/Contents/MacOS/Blender"
+python -m uvicorn backend.app.main:app --reload
 ```
-API будет доступно по адресу: `http://127.0.0.1:8000`
+
+В PowerShell используйте `$env:VESTORA_CORS_ORIGINS = "http://localhost:5173,https://vestora.example.com"` и задайте `$env:BLENDER_EXECUTABLE` при необходимости.
+
+### 4. Проверка Body Engine
+
+Из корня репозитория:
+
+```bash
+python backend/tests/test_bodies.py
+```
 
 ## 🛠 Устранение неполадок
 
-- **CORS Error**: Фронтенд должен быть на `http://localhost:5173`.
-- **Blender not found**: Проверьте путь в `main.py`. На разных компьютерах путь к Blender может отличаться.
-- **Модель не грузится**: Убедитесь, что бэкенд запущен, если вы нажимаете "Generate Body".
+- **CORS Error** — убедитесь, что адрес Frontend присутствует в `VESTORA_CORS_ORIGINS`.
+- **Blender not found** — установите `BLENDER_EXECUTABLE` в путь к исполняемому файлу Blender и перезапустите API.
+- **Модель не грузится** — проверьте `VITE_API_BASE_URL`, запрос `/api/health` и установку MPFB2.
 
 ## 🔗 Дополнительная документация
 
