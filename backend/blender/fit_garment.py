@@ -14,6 +14,9 @@ from mathutils.bvhtree import BVHTree
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from garment_profiles import GARMENT_PROFILES
 from cloth_simulation import cloth_displacements
+from garment_materials import apply_design_material
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from backend.design_contract import normalize_design
 
 CLEARANCE = 0.006
 
@@ -61,10 +64,12 @@ def torso_section(tree, z):
     return max(abs(points[:, 0])), points[:, 1].min(), points[:, 1].max()
 
 
-def target_torso(profile, landmarks, tree):
+def target_torso(profile, landmarks, tree, delta_cm):
     joints = landmarks["joints"]
     surface = np.asarray(landmarks["shoulder_surface"])
-    hem = max(joints["joint-pelvis"][2] + profile["hem_offset"], landmarks["crotch"][2] + 0.025)
+    crotch = landmarks["crotch"][2]
+    base_hem = max(joints["joint-pelvis"][2] + profile["hem_offset"], crotch + 0.025)
+    hem = float(np.clip(base_hem - delta_cm / 100, crotch - 0.04, joints["joint-spine-3"][2] - 0.035)) if delta_cm else base_hem
     levels = [
         hem,
         joints["joint-spine-3"][2],
@@ -76,12 +81,12 @@ def target_torso(profile, landmarks, tree):
 
     rings = []
     for i, z in enumerate(levels):
-        width, front, back = torso_section(tree, z)
+        width, front, back = torso_section(tree, max(z, crotch + 0.025))
         if i == len(levels) - 1:
             width = max(width, np.abs(surface[:, 0]).max())
         ease = profile["ease"]
         rings.append((z, width + ease, front - ease, back + ease))
-    return np.asarray(rings)
+    return np.asarray(rings), round((base_hem - hem) * 100, 2)
 
 
 def interp_extrapolate(values, source, target):
@@ -146,15 +151,19 @@ def sleeve_parameters(points, path):
     )
 
 
-def target_arm(profile, joints, side):
+def target_arm(profile, joints, side, delta_cm):
     shoulder = np.asarray(joints[f"joint-{side}-shoulder"])
     elbow = np.asarray(joints[f"joint-{side}-elbow"])
     hand = np.asarray(joints[f"joint-{side}-hand"])
-    if len(profile["arm"]) == 2:
-        cuff = shoulder + (elbow - shoulder) * profile["sleeve_fraction"]
-        return np.vstack((shoulder, cuff))
-    cuff = elbow + (hand - elbow) * profile["sleeve_fraction"]
-    return np.vstack((shoulder, elbow, cuff))
+    short = len(profile["arm"]) == 2
+    start, end = (shoulder, elbow) if short else (elbow, hand)
+    segment = end - start
+    length = np.linalg.norm(segment)
+    original = profile["sleeve_fraction"]
+    fraction = float(np.clip(original + delta_cm / (100 * length), 0.22, 0.98)) if delta_cm else original
+    cuff = start + segment * fraction
+    path = np.vstack((shoulder, cuff)) if short else np.vstack((shoulder, elbow, cuff))
+    return path, round((fraction - original) * length * 100, 2)
 
 
 def arm_radii(tree, path, ease):
@@ -213,17 +222,25 @@ def smoothstep(values, start, end):
 
 
 class Fitter:
-    def __init__(self, profile, landmarks, tree):
+    def __init__(self, profile, landmarks, tree, design):
+        profile = profile.copy()
+        torso_ease, sleeve_ease = {"regular": (0, 0), "slim": (-0.009, -0.008), "oversized": (0.035, 0.020)}[design["fit"]]
+        profile["ease"] += torso_ease
+        profile["sleeve_ease"] += sleeve_ease
         self.profile = profile
         self.tree = tree
         self.source_torso = np.asarray(profile["torso"])
-        self.target_torso = target_torso(profile, landmarks, tree)
+        self.target_torso, hem_delta = target_torso(profile, landmarks, tree, design["length_delta_cm"])
         self.arms = {}
+        sleeve_deltas = []
         for side, sign in (("l", 1), ("r", -1)):
             source = np.asarray(profile["arm"], dtype=float).copy()
             source[:, 0] *= sign
-            target = target_arm(profile, landmarks["joints"], side)
+            target, delta = target_arm(profile, landmarks["joints"], side, design["sleeve_delta_cm"])
+            sleeve_deltas.append(delta)
             self.arms[side] = (source, target, arm_radii(tree, target, profile["sleeve_ease"]))
+
+        self.applied_design = {**design, "length_delta_cm": hem_delta, "sleeve_delta_cm": round(sum(sleeve_deltas) / 2, 2)}
 
     def fit(self, points):
         fitted = fit_torso(points, self.source_torso, self.target_torso)
@@ -424,7 +441,8 @@ def apply_cloth_preview(body, garments, garment_id, landmarks, tree, baseline_qu
     }, baseline_quality
 
 
-def fit_garment(body_path, garment_path, garment_id, output_path, result_path, simulate_cloth=False):
+def fit_garment(body_path, garment_path, garment_id, output_path, result_path, simulate_cloth=False, design=None):
+    design = normalize_design(design)
     bpy.ops.object.select_all(action="SELECT")
     bpy.ops.object.delete(use_global=False)
 
@@ -437,7 +455,7 @@ def fit_garment(body_path, garment_path, garment_id, output_path, result_path, s
         raise RuntimeError("Generated body has no compatible fitting landmarks; regenerate it")
     tree = mesh_tree(body)
     profile = GARMENT_PROFILES[garment_id]
-    fitter = Fitter(profile, landmarks, tree)
+    fitter = Fitter(profile, landmarks, tree, design)
 
     garments = import_meshes(garment_path)
     if not garments:
@@ -469,6 +487,7 @@ def fit_garment(body_path, garment_path, garment_id, output_path, result_path, s
             body, garments, garment_id, landmarks, tree, quality,
         )
 
+    apply_design_material(garments, garment_id, design)
     bpy.ops.object.select_all(action="DESELECT")
     for obj in garments:
         obj.select_set(True)
@@ -480,6 +499,8 @@ def fit_garment(body_path, garment_path, garment_id, output_path, result_path, s
         "remaining_penetrations": sum(value[0] for value in quality.values()),
         "surface_intersections": sum(value[1] for value in quality.values()),
         "cloth_simulation": simulation,
+        "design": design,
+        "applied_design": fitter.applied_design,
     }
     Path(result_path).write_text(json.dumps(stats), encoding="utf-8")
     print("VESTORA FIT RESULT", stats, flush=True)
@@ -493,5 +514,6 @@ if __name__ == "__main__":
     parser.add_argument("--output", required=True)
     parser.add_argument("--result", required=True)
     parser.add_argument("--simulate-cloth", action="store_true")
+    parser.add_argument("--design", type=Path)
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1 :])
-    fit_garment(args.body, args.garment, args.garment_id, args.output, args.result, args.simulate_cloth)
+    fit_garment(args.body, args.garment, args.garment_id, args.output, args.result, args.simulate_cloth, json.loads(args.design.read_text()) if args.design else None)
