@@ -1,0 +1,14 @@
+{$VESTORA_DOMAIN} {
+    basic_auth {
+        {$VESTORA_STAGING_USER} {$VESTORA_STAGING_PASSWORD_HASH}
+    }
+    request_body {
+        max_size 16MB
+    }
+    header {
+        X-Content-Type-Options nosniff
+        Referrer-Policy no-referrer
+        -Server
+    }
+    reverse_proxy app:8000
+}
