@@ -4,6 +4,8 @@ import { OrbitControls, useGLTF } from '@react-three/drei'
 import { BrowserRouter as Router, Routes, Route } from 'react-router-dom'
 import * as THREE from 'three'
 import Landing from './Landing'
+import AIDesign from './components/AIDesign'
+import { defaultDesign, type GarmentDesign, type DesignResult } from './components/designTypes'
 
 const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000').trim().replace(/\/+$/, '')
 
@@ -150,12 +152,20 @@ const defaultMeasurements = Object.fromEntries(
 function DressingRoom() {
   const [activeGarment, setActiveGarment] = useState('shirt')
   const [simulateCloth, setSimulateCloth] = useState(false)
+  const [designs, setDesigns] = useState<Record<string, GarmentDesign>>({})
+  const [designPrompt, setDesignPrompt] = useState('')
+  const [designProvider, setDesignProvider] = useState<'local' | 'gemini' | null>(null)
+  const [designResult, setDesignResult] = useState<DesignResult | null>(null)
+  const [designError, setDesignError] = useState<string | null>(null)
+  const [isInterpreting, setIsInterpreting] = useState(false)
+  const activeDesign = designs[activeGarment] ?? defaultDesign
   const [bodyId, setBodyId] = useState<string | null>(null)
   const [fitState, setFitState] = useState<{
     key: string
     result: {
       modelUrl: string
       metrics: {
+        applied_design?: GarmentDesign
         remaining_penetrations: number
         surface_intersections: number
         cloth_simulation?: {
@@ -186,7 +196,7 @@ function DressingRoom() {
     { id: 'jacket', name: 'Jacket' },
   ]
 
-  const fitKey = bodyId ? bodyId + ':' + activeGarment + ':' + simulateCloth + ':' + fitAttempt : null
+  const fitKey = bodyId ? bodyId + ':' + activeGarment + ':' + simulateCloth + ':' + fitAttempt + ':' + JSON.stringify(activeDesign) : null
   const currentState = fitState?.key === fitKey ? fitState : null
   const currentFit = currentState?.result
   const fitError = currentState?.error
@@ -212,6 +222,7 @@ function DressingRoom() {
             body_id: bodyId,
             garment_id: activeGarment,
             simulate_cloth: simulateCloth,
+            design: activeDesign,
           }),
           signal: controller.signal,
         })
@@ -236,13 +247,51 @@ function DressingRoom() {
     }
     void fit()
     return () => controller.abort()
-  }, [bodyId, activeGarment, simulateCloth, fitKey])
+  }, [bodyId, activeGarment, simulateCloth, fitKey, activeDesign])
 
   useEffect(() => {
     return () => {
       if (customTexture) URL.revokeObjectURL(customTexture)
     }
   }, [customTexture])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    fetch(apiBaseUrl + '/api/design/status', { signal: controller.signal })
+      .then(response => response.ok ? response.json() : null)
+      .then(data => { if (data && !controller.signal.aborted) setDesignProvider(data.provider) })
+      .catch(() => {})
+    return () => controller.abort()
+  }, [])
+
+  const updateDesign = (design: GarmentDesign) => {
+    if (JSON.stringify(design) === JSON.stringify(activeDesign)) return
+    if (design.color !== activeDesign.color || design.pattern !== activeDesign.pattern) setCustomTexture(null)
+    setDesigns(previous => ({ ...previous, [activeGarment]: design }))
+  }
+
+  const applyDesign = async () => {
+    if (!designPrompt.trim() || isInterpreting || isFitting) return
+    setIsInterpreting(true)
+    setDesignError(null)
+    setDesignResult(null)
+    try {
+      const response = await fetch(apiBaseUrl + '/api/design/interpret', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ garment_id: activeGarment, prompt: designPrompt, current_design: activeDesign }),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Design interpretation failed')
+      const result = data as DesignResult
+      setDesignProvider(result.provider)
+      setDesignResult(result)
+      if (result.changed) updateDesign(result.design)
+    } catch (error) {
+      setDesignError(error instanceof Error ? error.message : 'Design interpretation failed')
+    } finally {
+      setIsInterpreting(false)
+    }
+  }
 
   const handleGenerateBody = async () => {
     setBodyError(null)
@@ -407,8 +456,14 @@ function DressingRoom() {
               {catalog.map((item) => (
                 <button
                   key={item.id}
-                  onClick={() => setActiveGarment(item.id)}
-                  disabled={isFitting}
+                  onClick={() => {
+                    setActiveGarment(item.id)
+                    setDesignResult(null)
+                    setDesignError(null)
+                    const nextDesign = designs[item.id]
+                    if (nextDesign && (nextDesign.color || nextDesign.pattern !== 'original')) setCustomTexture(null)
+                  }}
+                  disabled={isFitting || isInterpreting}
                   className={`text-left px-5 py-4 rounded-2xl transition-all cursor-pointer font-medium text-sm flex items-center justify-between ${activeGarment === item.id ? 'bg-[#D8B4FE] text-[#1a1a1a] shadow-lg shadow-[#D8B4FE]/10' : 'bg-white/5 text-white hover:bg-white/10'}`}
                 >
                   <span>{item.name}</span>
@@ -419,7 +474,7 @@ function DressingRoom() {
                 <input
                   type="checkbox"
                   checked={simulateCloth}
-                  disabled={isFitting}
+                  disabled={isFitting || isInterpreting}
                   onChange={event => setSimulateCloth(event.target.checked)}
                   className="accent-[#D8B4FE]"
                 />
@@ -455,6 +510,20 @@ function DressingRoom() {
               )}
             </div>
           </div>
+
+          <AIDesign design={activeDesign} provider={designProvider} prompt={designPrompt}
+            onPromptChange={setDesignPrompt} onApply={applyDesign}
+            onReset={() => { updateDesign(defaultDesign); setDesignResult(null); setDesignError(null) }}
+            disabled={isInterpreting || isFitting} interpreting={isInterpreting}
+            result={designResult} error={designError} />
+          {currentFit?.metrics.applied_design && !isModelLoading && (
+            <div className="text-xs text-amber-300 space-y-1" role="status">
+              {Math.abs(currentFit.metrics.applied_design.length_delta_cm - activeDesign.length_delta_cm) > 0.05 &&
+                <p>Hem limited to {currentFit.metrics.applied_design.length_delta_cm} cm for this avatar.</p>}
+              {Math.abs(currentFit.metrics.applied_design.sleeve_delta_cm - activeDesign.sleeve_delta_cm) > 0.05 &&
+                <p>Sleeve change limited to {currentFit.metrics.applied_design.sleeve_delta_cm} cm for this garment.</p>}
+            </div>
+          )}
 
           {/* Fabric texture preview */}
           <div className="bg-white/5 border border-white/10 p-5 rounded-2xl space-y-4">

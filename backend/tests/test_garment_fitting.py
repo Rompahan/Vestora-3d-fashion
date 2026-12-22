@@ -21,13 +21,18 @@ FIT_SCRIPT = PROJECT_ROOT / "backend" / "blender" / "fit_garment.py"
 TIMEOUT = 180
 
 
-def garment_size(path):
+def glb_document(path):
     with path.open("rb") as file:
         file.seek(12)
         length, chunk_type = struct.unpack("<II", file.read(8))
         if chunk_type != 0x4E4F534A:
             raise AssertionError("Missing GLB JSON")
         document = json.loads(file.read(length))
+    return document
+
+
+def garment_size(path):
+    document = glb_document(path)
     assert document.get("materials"), "Fitting lost garment materials"
     accessors = [
         document["accessors"][primitive["attributes"]["POSITION"]]
@@ -41,8 +46,10 @@ def garment_size(path):
     )
 
 
-def fit(body_name, garment_id, profile, simulate_cloth=False):
+def fit(body_name, garment_id, profile, simulate_cloth=False, design=None):
     stem = f"{body_name}_{garment_id}" + ("_cloth" if simulate_cloth else "")
+    if design is not None:
+        stem += "_design"
     output = FIT_DIR / f"{stem}.glb"
     result_file = FIT_DIR / f"{stem}.json"
     output.unlink(missing_ok=True)
@@ -58,6 +65,10 @@ def fit(body_name, garment_id, profile, simulate_cloth=False):
     ]
     if simulate_cloth:
         command.append("--simulate-cloth")
+    if design is not None:
+        design_path = FIT_DIR / f"{stem}_request.json"
+        design_path.write_text(json.dumps(design), encoding="utf-8")
+        command.extend(["--design", str(design_path)])
     run = subprocess.run(
         command, capture_output=True, text=True, encoding="utf-8",
         errors="replace", timeout=TIMEOUT, cwd=PROJECT_ROOT,
@@ -75,6 +86,18 @@ def fit(body_name, garment_id, profile, simulate_cloth=False):
         assert simulation["applied"], f"{stem}: cloth drape was not accepted: {simulation}"
         assert simulation["frames"] > 1 and simulation["proxy_vertices"] > 0
         assert simulation["max_displacement_cm"] > 0.1, f"{stem}: cloth did not move"
+    if design is not None:
+        assert metrics["design"] == design
+        assert metrics["applied_design"]["fit"] == design["fit"]
+        document = glb_document(output)
+        if design["pattern"] != "original":
+            expected = "denim" if design["pattern"] == "denim" else "camo"
+            assert any(expected in image.get("name", "") for image in document.get("images", [])), "Design fabric missing in GLB"
+            assert any("baseColorTexture" in material.get("pbrMetallicRoughness", {}) for material in document["materials"])
+        else:
+            expected = [0.01850022, 0.12477182, 0.58407843]
+            factors = [material.get("pbrMetallicRoughness", {}).get("baseColorFactor", []) for material in document["materials"]]
+            assert any(len(factor) == 4 and all(abs(x - y) < 0.0001 for x, y in zip(factor, expected)) for factor in factors), "Design color missing in GLB"
     size = garment_size(output)
     print(f"PASS {stem}: size={tuple(round(value, 3) for value in size)}, {metrics}", flush=True)
     return size
@@ -83,9 +106,25 @@ def fit(body_name, garment_id, profile, simulate_cloth=False):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--simulate-cloth", action="store_true")
+    parser.add_argument("--design", action="store_true")
     args = parser.parse_args()
     FIT_DIR.mkdir(parents=True, exist_ok=True)
     sizes = {}
+    if args.design:
+        from backend.design_contract import DEFAULT_DESIGN
+        body = next(item for item in TEST_BODIES if item["name"] == "medium")
+        assert run_body(body)["status"] == "PASS"
+        designs = {
+            "shirt": {**DEFAULT_DESIGN, "fit": "oversized", "length_delta_cm": -6, "sleeve_delta_cm": -3, "color": "#2563C9"},
+            "hoodie": {**DEFAULT_DESIGN, "fit": "slim", "length_delta_cm": 4, "sleeve_delta_cm": -8, "pattern": "denim"},
+            "jacket": {**DEFAULT_DESIGN, "fit": "oversized", "length_delta_cm": -4, "sleeve_delta_cm": -5, "color": "#327454", "pattern": "camouflage"},
+        }
+        for garment_id, profile in GARMENT_PROFILES.items():
+            baseline = fit("medium", garment_id, profile, args.simulate_cloth)
+            edited = fit("medium", garment_id, profile, args.simulate_cloth, designs[garment_id])
+            assert any(abs(a - b) > 0.01 for a, b in zip(baseline, edited)), "Design did not change geometry"
+        print("PASS: design changes geometry and exported materials for all three garments")
+        return 0
     for body_name in ("small", "large"):
         body = next(item for item in TEST_BODIES if item["name"] == body_name)
         result = run_body(body)

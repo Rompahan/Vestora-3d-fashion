@@ -12,6 +12,9 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from backend.app.ai_design import (
+    DesignProviderError, DesignRequest, GarmentDesign, design_provider, interpret_design,
+)
 from backend.blender_config import get_blender_executable
 from backend.blender.garment_profiles import GARMENT_PROFILES
 
@@ -531,6 +534,7 @@ class GarmentFitRequest(BaseModel):
     body_id: str = Field(pattern=r"^[0-9a-f]{32}$")
     garment_id: str
     simulate_cloth: bool = False
+    design: GarmentDesign = Field(default_factory=GarmentDesign)
 
 
 def has_fitting_landmarks(path: Path) -> bool:
@@ -549,6 +553,19 @@ def has_fitting_landmarks(path: Path) -> bool:
     except (OSError, ValueError, TypeError, AttributeError, struct.error):
         return False
     return False
+
+
+@app.get("/api/design/status")
+def get_design_status():
+    return {"provider": design_provider()}
+
+
+@app.post("/api/design/interpret")
+def interpret_garment_design(request: DesignRequest):
+    try:
+        return interpret_design(request)
+    except DesignProviderError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
 
 
 @app.post("/api/garment/fit")
@@ -575,6 +592,8 @@ def fit_garment(request: GarmentFitRequest):
         with tempfile.TemporaryDirectory(prefix="fitting_", dir=GENERATED_DIR) as temp_dir:
             temporary_glb = Path(temp_dir) / "fitted.glb"
             result_path = Path(temp_dir) / "fit.json"
+            design_path = Path(temp_dir) / "design.json"
+            design_path.write_text(request.design.model_dump_json(), encoding="utf-8")
             command = [
                 str(BLENDER_EXECUTABLE),
                 "--background",
@@ -587,6 +606,7 @@ def fit_garment(request: GarmentFitRequest):
                 "--garment-id", request.garment_id,
                 "--output", str(temporary_glb),
                 "--result", str(result_path),
+                "--design", str(design_path),
             ]
             if request.simulate_cloth:
                 command.append("--simulate-cloth")
@@ -614,6 +634,9 @@ def fit_garment(request: GarmentFitRequest):
                 or (simulation["applied"] and not request.simulate_cloth)
             ):
                 raise ValueError("Invalid cloth simulation status")
+            if GarmentDesign.model_validate(metrics.get("design")) != request.design:
+                raise ValueError("Invalid applied design")
+            GarmentDesign.model_validate(metrics.get("applied_design"))
             temporary_glb.replace(output_path)
 
     except subprocess.TimeoutExpired:
