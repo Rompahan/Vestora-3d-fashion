@@ -55,6 +55,7 @@ venv/
 # VESTORA — Generated 3D models
 # ==========================================
 backend/generated/
+backend/generated_records/
 
 # ==========================================
 # VESTORA — Temporary files

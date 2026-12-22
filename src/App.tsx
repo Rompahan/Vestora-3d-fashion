@@ -5,6 +5,7 @@ import { BrowserRouter as Router, Routes, Route } from 'react-router-dom'
 import * as THREE from 'three'
 import Landing from './Landing'
 import AIDesign from './components/AIDesign'
+import TechPack from './components/TechPack'
 import { defaultDesign, type GarmentDesign, type DesignResult } from './components/designTypes'
 
 const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000').trim().replace(/\/+$/, '')
@@ -164,6 +165,8 @@ function DressingRoom() {
     key: string
     result: {
       modelUrl: string
+      fitId: string
+      bodyMeasurementsAvailable: boolean
       metrics: {
         applied_design?: GarmentDesign
         remaining_penetrations: number
@@ -231,7 +234,7 @@ function DressingRoom() {
         if (!controller.signal.aborted) {
           setFitState({
             key: fitKey,
-            result: { modelUrl: apiBaseUrl + data.model_url, metrics: data.fit_metrics },
+            result: { modelUrl: apiBaseUrl + data.model_url, fitId: data.fit_id, bodyMeasurementsAvailable: data.tech_pack_body_available, metrics: data.fit_metrics },
             error: null,
           })
         }
@@ -524,6 +527,10 @@ function DressingRoom() {
                 <p>Sleeve change limited to {currentFit.metrics.applied_design.sleeve_delta_cm} cm for this garment.</p>}
             </div>
           )}
+
+          <TechPack apiBaseUrl={apiBaseUrl} fitId={currentFit?.fitId ?? null} garmentName={activeGarment}
+            disabled={isFitting || isInterpreting || isBodyGenerating} customTexture={customTexture}
+            bodyMeasurementsAvailable={currentFit?.bodyMeasurementsAvailable ?? false} />
 
           {/* Fabric texture preview */}
           <div className="bg-white/5 border border-white/10 p-5 rounded-2xl space-y-4">

@@ -5,16 +5,20 @@ import struct
 import subprocess
 import tempfile
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
+from fastapi.responses import Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from backend.app.ai_design import (
     DesignProviderError, DesignRequest, GarmentDesign, design_provider, interpret_design,
 )
+from backend.app.fit_records import read_record, record_path, write_record
+from backend.app.tech_pack import TechPackRequest, export_tech_pack, uploaded_reference
 from backend.blender_config import get_blender_executable
 from backend.blender.garment_profiles import GARMENT_PROFILES
 
@@ -446,6 +450,11 @@ def generate_body(
         # Successful generation
         # ------------------------------------------
 
+        write_record("body", body_id, {
+            "requested_cm": measurements_data,
+            "actual_cm": actual_measurements,
+            "errors_cm": measurement_errors,
+        })
         generation_successful = True
 
         logger.info(
@@ -514,9 +523,8 @@ def generate_body(
         if not generation_successful:
 
             try:
-                output_path.unlink(
-                    missing_ok=True
-                )
+                output_path.unlink(missing_ok=True)
+                record_path("body", body_id).unlink(missing_ok=True)
 
             except OSError:
 
@@ -637,6 +645,21 @@ def fit_garment(request: GarmentFitRequest):
             if GarmentDesign.model_validate(metrics.get("design")) != request.design:
                 raise ValueError("Invalid applied design")
             GarmentDesign.model_validate(metrics.get("applied_design"))
+            guides = metrics.get("fitting_guides_cm")
+            if not isinstance(guides, dict) or set(guides) != {
+                "torso_height", "chest_width", "waist_width", "hem_width", "sleeve_l_length", "sleeve_r_length",
+            } or any(type(value) not in (int, float) or not 0 < value < 500 for value in guides.values()):
+                raise ValueError("Invalid fitting guide measurements")
+            body_record = read_record("body", request.body_id)
+            write_record("fit", fit_id, {
+                "schema_version": 1,
+                "fit_id": fit_id,
+                "body_id": request.body_id,
+                "garment_id": request.garment_id,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+                "body_measurements": body_record,
+                "fit_metrics": metrics,
+            })
             temporary_glb.replace(output_path)
 
     except subprocess.TimeoutExpired:
@@ -645,6 +668,13 @@ def fit_garment(request: GarmentFitRequest):
         logger.exception("VESTORA: Fitting system error | ID=%s", fit_id)
         raise HTTPException(status_code=500, detail="Garment fitting system error") from error
 
+    finally:
+        if not output_path.is_file():
+            try:
+                record_path("fit", fit_id).unlink(missing_ok=True)
+            except OSError:
+                logger.exception("VESTORA: Could not remove incomplete fitting record | ID=%s", fit_id)
+
     return {
         "success": True,
         "fit_id": fit_id,
@@ -652,4 +682,34 @@ def fit_garment(request: GarmentFitRequest):
         "garment_id": request.garment_id,
         "model_url": f"/generated/{output_path.name}",
         "fit_metrics": metrics,
+        "tech_pack_body_available": body_record is not None,
     }
+
+
+@app.post("/api/tech-pack/export")
+def export_fitted_tech_pack(request: TechPackRequest):
+    garment_path = GENERATED_DIR / f"garment_{request.fit_id}.glb"
+    if not validate_glb(garment_path):
+        raise HTTPException(status_code=404, detail="Fitted garment not found")
+    try:
+        record = read_record("fit", request.fit_id)
+    except (OSError, ValueError) as error:
+        logger.exception("VESTORA: Could not read fitting record")
+        raise HTTPException(status_code=500, detail="Tech Pack record unavailable") from error
+    if record is None:
+        raise HTTPException(status_code=409, detail="Run fitting again to create a Tech Pack for this garment")
+    if record.get("fit_id") != request.fit_id or record.get("schema_version") != 1:
+        raise HTTPException(status_code=409, detail="Run fitting again to refresh the Tech Pack record")
+    try:
+        reference = uploaded_reference(request.fabric_reference)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    try:
+        content, filename, media_type = export_tech_pack(record, garment_path, request.format, reference)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        logger.exception("VESTORA: Tech Pack export failed | ID=%s", request.fit_id)
+        raise HTTPException(status_code=500, detail="Tech Pack export failed") from error
+    return Response(content=content, media_type=media_type, headers={
+        "Content-Disposition": f'attachment; filename="{filename}"',
+        "Cache-Control": "no-store",
+    })
