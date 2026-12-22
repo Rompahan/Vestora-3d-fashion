@@ -3,7 +3,7 @@ name: Vestora container CI
 on:
   pull_request:
   push:
-    branches: [main, 'codex/deployment-infrastructure']
+    branches: [main]
   workflow_dispatch:
 
 permissions:

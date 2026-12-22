@@ -3,10 +3,10 @@ FROM node:22-bookworm-slim AS frontend
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
-COPY index.html vite.config.ts tsconfig*.json .oxlintrc.json ./
+COPY index.html vite.config.ts tsconfig*.json .oxlintrc.json .gitignore ./
 COPY src ./src
 COPY public ./public
-RUN npm run lint && VITE_API_BASE_URL= npm run build
+RUN npm run lint -- src vite.config.ts && VITE_API_BASE_URL= npm run build
 
 # Blender and MPFB versions match the versions used to calibrate Vestora.
 FROM python:3.11-slim-bookworm AS runtime
