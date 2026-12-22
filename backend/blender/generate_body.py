@@ -1454,6 +1454,10 @@ bpy.context.collection.objects.link(
 
 export_obj.matrix_world = obj.matrix_world.copy()
 
+# Keep only the geometric landmarks necessary for later garment fitting.
+# glTF extras survive export/import without exposing the hidden helper mesh.
+export_obj["vestora_fitting_landmarks"] = json.dumps(anthropometry.fitting_landmarks())
+
 # --------------------------------------------------
 # Export ONLY temporary clean body
 # --------------------------------------------------
@@ -1469,7 +1473,8 @@ bpy.context.view_layer.objects.active = export_obj
 bpy.ops.export_scene.gltf(
     filepath=OUTPUT_PATH,
     export_format="GLB",
-    use_selection=True
+    use_selection=True,
+    export_extras=True
 )
 
 # --------------------------------------------------

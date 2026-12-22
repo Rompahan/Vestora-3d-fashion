@@ -1,4 +1,4 @@
-import React, { Suspense, useState, useLayoutEffect } from 'react'
+import React, { Suspense, useState, useEffect } from 'react'
 import { Canvas } from '@react-three/fiber'
 import { OrbitControls, useGLTF } from '@react-three/drei'
 import { BrowserRouter as Router, Routes, Route } from 'react-router-dom'
@@ -7,36 +7,116 @@ import Landing from './Landing'
 
 const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000').trim().replace(/\/+$/, '')
 
-function GeneratedBodyModel({ modelPath }: { modelPath: string }) {
-  const gltf = useGLTF(modelPath) as any
-
-  const scene = React.useMemo(
-    () => gltf.scene.clone(true),
-    [gltf.scene]
-  )
-
-  useLayoutEffect(() => {
-    if (!scene) return
-
-    scene.scale.set(1, 1, 1)
-    scene.position.set(0, 0, 0)
-
-    // Find actual bounds of generated MPFB body
-    const box = new THREE.Box3().setFromObject(scene)
-
-    const center = new THREE.Vector3()
-    box.getCenter(center)
-
-    // Center body around X/Z.
-    // Put feet approximately at Y = -0.9.
-    scene.position.set(
-      -center.x,
-      -center.y,
-      -center.z
-    )
+function FittedGarmentModel({ modelPath, customTexture, onReady }: {
+  modelPath: string
+  customTexture: string | null
+  onReady: (path: string) => void
+}) {
+  const { scene } = useGLTF(modelPath)
+  const garment = React.useMemo(() => {
+    const clone = scene.clone(true)
+    clone.traverse(object => {
+      if (object instanceof THREE.Mesh) {
+        object.material = Array.isArray(object.material)
+          ? object.material.map(material => material.clone())
+          : object.material.clone()
+      }
+    })
+    return clone
   }, [scene])
 
-  return <primitive object={scene} />
+  useEffect(() => {
+    return () => {
+      garment.traverse(object => {
+        if (!(object instanceof THREE.Mesh)) return
+        const materials = Array.isArray(object.material) ? object.material : [object.material]
+        materials.forEach(material => material.dispose())
+      })
+    }
+  }, [garment])
+
+  useEffect(() => {
+    if (!customTexture) return
+    let cancelled = false
+    const restored: Array<{ material: THREE.MeshStandardMaterial, map: THREE.Texture | null }> = []
+    const texture = new THREE.TextureLoader().load(customTexture, loaded => {
+      if (cancelled) return
+      loaded.colorSpace = THREE.SRGBColorSpace
+      loaded.flipY = false
+      garment.traverse(object => {
+        if (!(object instanceof THREE.Mesh)) return
+        const materials = Array.isArray(object.material) ? object.material : [object.material]
+        materials.forEach(material => {
+          if (!(material instanceof THREE.MeshStandardMaterial)) return
+          restored.push({ material, map: material.map })
+          material.map = loaded
+          material.needsUpdate = true
+        })
+      })
+    })
+    return () => {
+      cancelled = true
+      restored.forEach(({ material, map }) => {
+        material.map = map
+        material.needsUpdate = true
+      })
+      texture.dispose()
+    }
+  }, [garment, customTexture])
+
+  useEffect(() => {
+    onReady(modelPath)
+  }, [modelPath, onReady])
+
+  return <primitive object={garment} />
+}
+
+class GarmentLoadBoundary extends React.Component<{
+  children: React.ReactNode
+  onError: () => void
+}, { failed: boolean }> {
+  state = { failed: false }
+
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+
+  componentDidCatch() {
+    this.props.onError()
+  }
+
+  render() {
+    return this.state.failed ? null : this.props.children
+  }
+}
+
+function GeneratedBodyModel({ modelPath, garmentPath, customTexture, onGarmentReady, onGarmentError }: {
+  modelPath: string
+  garmentPath: string | null
+  customTexture: string | null
+  onGarmentReady: (path: string) => void
+  onGarmentError: (path: string) => void
+}) {
+  const { scene } = useGLTF(modelPath)
+  const body = React.useMemo(() => scene.clone(true), [scene])
+  const centerOffset = React.useMemo(() => {
+    return new THREE.Box3().setFromObject(body).getCenter(new THREE.Vector3()).negate()
+  }, [body])
+
+  // Both assets were exported in the same coordinates. Apply one shared
+  // translation, preserving garment scale and position relative to the body.
+  return (
+    <group position={centerOffset}>
+      <primitive object={body} />
+      {garmentPath && (
+        <GarmentLoadBoundary key={garmentPath} onError={() => onGarmentError(garmentPath)}>
+          <Suspense fallback={null}>
+            <FittedGarmentModel modelPath={garmentPath} customTexture={customTexture} onReady={onGarmentReady} />
+          </Suspense>
+        </GarmentLoadBoundary>
+      )}
+    </group>
+  )
 }
 
 function Loader() {
@@ -68,7 +148,28 @@ const defaultMeasurements = Object.fromEntries(
 ) as MeasurementInputs
 
 function DressingRoom() {
-  const [activeGarment, setActiveGarment] = useState('/ShirtModel.glb')
+  const [activeGarment, setActiveGarment] = useState('shirt')
+  const [simulateCloth, setSimulateCloth] = useState(false)
+  const [bodyId, setBodyId] = useState<string | null>(null)
+  const [fitState, setFitState] = useState<{
+    key: string
+    result: {
+      modelUrl: string
+      metrics: {
+        remaining_penetrations: number
+        surface_intersections: number
+        cloth_simulation?: {
+          requested: boolean
+          applied: boolean
+          max_displacement_cm?: number
+          reason?: string
+        }
+      }
+    } | null
+    error: string | null
+  } | null>(null)
+  const [fitAttempt, setFitAttempt] = useState(0)
+  const [loadedGarmentUrl, setLoadedGarmentUrl] = useState<string | null>(null)
   const [name, setName] = useState('')
   const [measurements, setMeasurements] = useState<MeasurementInputs>(defaultMeasurements)
   const [actualMeasurements, setActualMeasurements] = useState<Measurements | null>(null)
@@ -76,16 +177,72 @@ function DressingRoom() {
   const [isBodyGenerating, setIsBodyGenerating] = useState(false)
   const [bodyError, setBodyError] = useState<string | null>(null)
 
-  // AI Garment Generator states
   const [customTexture, setCustomTexture] = useState<string | null>(null)
-  const [isGenerating, setIsGenerating] = useState(false)
-  const [progress, setProgress] = useState(0)
+  const [textureError, setTextureError] = useState<string | null>(null)
 
   const catalog = [
-    { id: 'shirt', name: 'T-shirt', path: '/ShirtModel.glb', pos: [0, -1.5, 0], scale: 1.0 },
-    { id: 'hoodie', name: 'Hoodie', path: '/HoodieModel.glb', pos: [0, -1.5, 0], scale: 1.0 },
-    { id: 'jacket', name: 'Jacket', path: '/JacketModel.glb', pos: [0, -1.5, 0], scale: 1.0 }
+    { id: 'shirt', name: 'T-shirt' },
+    { id: 'hoodie', name: 'Hoodie' },
+    { id: 'jacket', name: 'Jacket' },
   ]
+
+  const fitKey = bodyId ? bodyId + ':' + activeGarment + ':' + simulateCloth + ':' + fitAttempt : null
+  const currentState = fitState?.key === fitKey ? fitState : null
+  const currentFit = currentState?.result
+  const fitError = currentState?.error
+  const isModelLoading = !!currentFit && loadedGarmentUrl !== currentFit.modelUrl
+  const isFitting = (fitKey !== null && currentState === null) || isModelLoading
+
+  const handleGarmentError = (path: string) => {
+    setFitState(previous => previous?.result?.modelUrl === path
+      ? { key: previous.key, result: null, error: 'Could not load fitted garment.' }
+      : previous)
+  }
+
+  useEffect(() => {
+    if (!bodyId || !fitKey) return
+    const controller = new AbortController()
+
+    const fit = async () => {
+      try {
+        const response = await fetch(apiBaseUrl + '/api/garment/fit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            body_id: bodyId,
+            garment_id: activeGarment,
+            simulate_cloth: simulateCloth,
+          }),
+          signal: controller.signal,
+        })
+        const data = await response.json()
+        if (!response.ok) throw new Error(data?.detail?.message || data?.detail || 'Garment fitting failed')
+        if (!controller.signal.aborted) {
+          setFitState({
+            key: fitKey,
+            result: { modelUrl: apiBaseUrl + data.model_url, metrics: data.fit_metrics },
+            error: null,
+          })
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setFitState({
+            key: fitKey,
+            result: null,
+            error: error instanceof Error ? error.message : 'Garment fitting failed',
+          })
+        }
+      }
+    }
+    void fit()
+    return () => controller.abort()
+  }, [bodyId, activeGarment, simulateCloth, fitKey])
+
+  useEffect(() => {
+    return () => {
+      if (customTexture) URL.revokeObjectURL(customTexture)
+    }
+  }, [customTexture])
 
   const handleGenerateBody = async () => {
     setBodyError(null)
@@ -129,6 +286,7 @@ function DressingRoom() {
         apiBaseUrl + data.model_url
 
       setBodyModelUrl(fullModelUrl)
+      setBodyId(data.body_id)
       setActualMeasurements(data.actual_measurements ?? null)
 
       console.log(
@@ -148,30 +306,16 @@ function DressingRoom() {
     }
   }
 
-  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
+  const handleImageUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
     if (!file) return
-
-    setIsGenerating(true)
-    setProgress(0)
-
-    // Simulate 2-3 seconds AI generation & analysis
-    const startTime = Date.now()
-    const duration = 2500 // 2.5 seconds
-    const intervalTime = 50
-
-    const timer = setInterval(() => {
-      const elapsed = Date.now() - startTime
-      const currentProgress = Math.min(Math.floor((elapsed / duration) * 100), 100)
-      setProgress(currentProgress)
-
-      if (elapsed >= duration) {
-        clearInterval(timer)
-        const imageUrl = URL.createObjectURL(file)
-        setCustomTexture(imageUrl)
-        setIsGenerating(false)
-      }
-    }, intervalTime)
+    setTextureError(null)
+    if (!['image/png', 'image/jpeg'].includes(file.type) || file.size > 10 * 1024 * 1024) {
+      setTextureError('Choose a PNG or JPEG image up to 10 MB.')
+      return
+    }
+    setCustomTexture(URL.createObjectURL(file))
+    event.target.value = ''
   }
 
   return (
@@ -263,53 +407,74 @@ function DressingRoom() {
               {catalog.map((item) => (
                 <button
                   key={item.id}
-                  onClick={() => setActiveGarment(item.path)}
-                  className={`text-left px-5 py-4 rounded-2xl transition-all cursor-pointer font-medium text-sm flex items-center justify-between ${activeGarment === item.path ? 'bg-[#D8B4FE] text-[#1a1a1a] shadow-lg shadow-[#D8B4FE]/10' : 'bg-white/5 text-white hover:bg-white/10'}`}
+                  onClick={() => setActiveGarment(item.id)}
+                  disabled={isFitting}
+                  className={`text-left px-5 py-4 rounded-2xl transition-all cursor-pointer font-medium text-sm flex items-center justify-between ${activeGarment === item.id ? 'bg-[#D8B4FE] text-[#1a1a1a] shadow-lg shadow-[#D8B4FE]/10' : 'bg-white/5 text-white hover:bg-white/10'}`}
                 >
                   <span>{item.name}</span>
-                  {activeGarment === item.path && <span className="w-2 h-2 rounded-full bg-[#1a1a1a]"></span>}
+                  {activeGarment === item.id && <span className="w-2 h-2 rounded-full bg-[#1a1a1a]"></span>}
                 </button>
               ))}
+              <label className="flex items-center gap-3 py-2 text-xs text-gray-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={simulateCloth}
+                  disabled={isFitting}
+                  onChange={event => setSimulateCloth(event.target.checked)}
+                  className="accent-[#D8B4FE]"
+                />
+                <span>Fabric drape (preview)</span>
+              </label>
+              {!bodyId && (
+                <p className="text-xs text-gray-400">Generate a body to fit the selected garment.</p>
+              )}
+              {isFitting && (
+                <p role="status" className="text-xs text-purple-300">
+                  {isModelLoading ? 'Loading fitted garment…' : simulateCloth ? 'Simulating fabric drape…' : 'Fitting garment to avatar…'}
+                </p>
+              )}
+              {fitError && (
+                <div role="alert" className="text-xs text-red-400 space-y-1">
+                  <p>{fitError}</p>
+                  <button className="underline" onClick={() => setFitAttempt(previous => previous + 1)}>Retry fitting</button>
+                </div>
+              )}
+              {currentFit && !isModelLoading && (
+                <div role="status" className="text-xs text-gray-300 space-y-1">
+                  <p>{currentFit.metrics.remaining_penetrations > 0 || currentFit.metrics.surface_intersections > 0
+                    ? 'Fitted — residual surface contacts remain.'
+                    : 'Fitted to avatar.'}</p>
+                  {currentFit.metrics.cloth_simulation?.requested && (
+                    <p className={currentFit.metrics.cloth_simulation.applied ? 'text-purple-300' : 'text-amber-300'}>
+                      {currentFit.metrics.cloth_simulation.applied
+                        ? 'Fabric drape simulated.'
+                        : 'Fabric drape unavailable. Geometric fit retained.'}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
-          {/* AI Garment Generator Killer Feature Section */}
+          {/* Fabric texture preview */}
           <div className="bg-white/5 border border-white/10 p-5 rounded-2xl space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-[11px] font-bold text-[#D8B4FE] uppercase tracking-widest flex items-center gap-2">
                 <svg className="w-3.5 h-3.5 text-[#D8B4FE]" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19.428 15.428a2 2 0 00-1.022-.547l-2.387-.477a6 6 0 00-3.86.517l-.318.158a6 6 0 01-3.86.517L6.05 15.21a2 2 0 00-1.806.547M8 4h8l-1 1v5.172a2 2 0 00.586 1.414l5 5c1.26 1.26.367 3.414-1.415 3.414H4.828c-1.782 0-2.674-2.154-1.414-3.414l5-5A2 2 0 009 10.172V5L8 4z" />
                 </svg>
-                AI Garment Generator
+                Fabric Texture Preview
               </h3>
             </div>
 
-            {isGenerating ? (
-              <div className="space-y-3 py-2">
-                <div className="flex items-center justify-between text-xs text-purple-300">
-                  <span className="flex items-center gap-2 font-medium">
-                    <span className="w-2 h-2 rounded-full bg-purple-400 animate-ping"></span>
-                    AI Analyzing & Generating...
-                  </span>
-                  <span>{progress}%</span>
-                </div>
-                <div className="w-full bg-white/10 h-2 rounded-full overflow-hidden">
-                  <div
-                    className="bg-gradient-to-r from-purple-500 to-pink-500 h-full transition-all duration-300 rounded-full"
-                    style={{ width: `${progress}%` }}
-                  ></div>
-                </div>
-                <p className="text-[11px] text-gray-400 text-center">Mapping fabric pattern & geometry to 3D model...</p>
-              </div>
-            ) : (
               <div className="space-y-3">
                 <label className="border-2 border-dashed border-white/20 hover:border-[#D8B4FE] rounded-xl p-4 flex flex-col items-center justify-center cursor-pointer transition-colors group bg-black/20">
                   <svg className="w-8 h-8 text-gray-400 group-hover:text-[#D8B4FE] mb-2 transition-colors" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
                   </svg>
-                  <span className="text-xs font-semibold text-gray-300 group-hover:text-white">Upload Zara / Garment Photo</span>
+                  <span className="text-xs font-semibold text-gray-300 group-hover:text-white">Upload Fabric Texture</span>
                   <span className="text-[10px] text-gray-500 mt-1">PNG, JPG up to 10MB</span>
-                  <input type="file" accept="image/*" onChange={handleImageUpload} className="hidden" />
+                  <input type="file" accept="image/png,image/jpeg" onChange={handleImageUpload} className="hidden" />
                 </label>
 
                 {customTexture && (
@@ -317,8 +482,8 @@ function DressingRoom() {
                     <div className="flex items-center gap-2">
                       <img src={customTexture} alt="Custom Texture" className="w-10 h-10 object-cover rounded-lg border border-white/20" />
                       <div>
-                        <p className="text-xs font-semibold text-white">AI Texture Applied</p>
-                        <p className="text-[10px] text-gray-400">Custom garment material active</p>
+                        <p className="text-xs font-semibold text-white">Texture selected</p>
+                        <p className="text-[10px] text-gray-400">Applied to fitted garments</p>
                       </div>
                     </div>
                     <button
@@ -329,8 +494,8 @@ function DressingRoom() {
                     </button>
                   </div>
                 )}
+                {textureError && <p role="alert" className="text-xs text-red-400">{textureError}</p>}
               </div>
-            )}
           </div>
         </div>
       </div>
@@ -345,9 +510,13 @@ function DressingRoom() {
           <ambientLight intensity={0.7} />
           <directionalLight position={[5, 5, 5]} intensity={1.5} />
           <Suspense fallback={<Loader />}>
-           <GeneratedBodyModel
-  modelPath={bodyModelUrl}
-/>
+            <GeneratedBodyModel
+              modelPath={bodyModelUrl}
+              garmentPath={currentFit?.modelUrl ?? null}
+              customTexture={customTexture}
+              onGarmentReady={setLoadedGarmentUrl}
+              onGarmentError={handleGarmentError}
+            />
           </Suspense>
           <OrbitControls
   makeDefault

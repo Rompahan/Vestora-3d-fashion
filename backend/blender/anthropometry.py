@@ -36,7 +36,7 @@ class Anthropometry:
             for joint in ("shoulder", "elbow", "hand"):
                 name = f"joint-{side}-{joint}"
                 self.joint_indices[name] = self._group_indices(name)
-        for name in ("joint-neck", "joint-head"):
+        for name in ("joint-neck", "joint-head", "joint-pelvis", "joint-spine-3", "nippleTip"):
             self.joint_indices[name] = self._group_indices(name)
 
     def _group_indices(self, name):
@@ -112,3 +112,21 @@ class Anthropometry:
         with self.evaluated_mesh() as mesh:
             floor = min(mesh.vertices[index].co.z for index in self.body_indices)
             return (mesh.vertices[CROTCH_VERTEX].co.z - floor) * 100.0
+
+    def fitting_landmarks(self):
+        """World-space anatomical landmarks stored with the exported body."""
+        with self.evaluated_mesh() as mesh:
+            def world(point):
+                return list(self.obj.matrix_world @ point)
+
+            return {
+                "version": 1,
+                "joints": {
+                    name: world(self._joint(mesh, name))
+                    for name in self.joint_indices
+                },
+                "shoulder_surface": [
+                    world(mesh.vertices[index].co) for index in SHOULDER_VERTICES
+                ],
+                "crotch": world(mesh.vertices[CROTCH_VERTEX].co),
+            }
