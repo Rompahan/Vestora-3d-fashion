@@ -13,6 +13,7 @@ from mathutils.bvhtree import BVHTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from garment_profiles import GARMENT_PROFILES
+from cloth_simulation import cloth_displacements
 
 CLEARANCE = 0.006
 
@@ -226,8 +227,18 @@ class Fitter:
 
     def fit(self, points):
         fitted = fit_torso(points, self.source_torso, self.target_torso)
-        weight = smoothstep(np.abs(points[:, 0]), *self.profile["blend_x"])
-        weight *= smoothstep(points[:, 2], *self.profile["blend_z"])
+        lateral = np.abs(points[:, 0])
+        blend_start, blend_end = self.profile["blend_x"]
+        weight = smoothstep(lateral, blend_start, blend_end)
+        # Height restricts blending around the torso/underarm seam only.
+        # A low cuff is still part of the sleeve once it is outside the torso.
+        # Otherwise it gets pulled toward the torso by the height gate.
+        above_underarm = smoothstep(points[:, 2], *self.profile["blend_z"])
+        if self.profile.get("low_cuff_blend"):
+            outside_torso = smoothstep(lateral, (blend_start + blend_end) / 2, blend_end)
+            weight *= above_underarm + (1.0 - above_underarm) * outside_torso
+        else:
+            weight *= above_underarm
         for side, sign in (("l", 1), ("r", -1)):
             selected = (points[:, 0] * sign > 0) & (weight > 0)
             if not selected.any():
@@ -363,7 +374,57 @@ def bake_geometry(obj, points):
     obj.data.update()
 
 
-def fit_garment(body_path, garment_path, garment_id, output_path, result_path):
+def apply_cloth_preview(body, garments, garment_id, landmarks, tree, baseline_quality):
+    """Apply simulated drape only when it preserves the geometric contact quality."""
+    try:
+        displacements, simulation = cloth_displacements(body, garments, garment_id, landmarks)
+    except RuntimeError as error:
+        print(f"VESTORA: Cloth preview unavailable: {error}", flush=True)
+        return {"requested": True, "applied": False, "reason": str(error)}, baseline_quality
+
+    baseline = {obj: world_vertices(obj) for obj in displacements}
+    original_penetrations = sum(quality[0] for quality in baseline_quality.values())
+    original_contacts = sum(quality[1] for quality in baseline_quality.values())
+    for strength in (0.65, 0.35, 0.15):
+        candidates = {}
+        quality = baseline_quality.copy()
+        for obj, delta in displacements.items():
+            points = baseline[obj] + strength * delta
+            resolve_collisions(points, tree)
+            contacts = correct_intersecting_faces(obj, points, tree)
+            points = np.asarray(points, dtype=np.float32)
+            quality[obj] = (remaining_penetrations(points, tree), contacts)
+            candidates[obj] = points
+
+        if (
+            sum(value[0] for value in quality.values()) > original_penetrations
+            or sum(value[1] for value in quality.values()) > original_contacts
+        ):
+            continue
+
+        max_movement = max(
+            float(np.linalg.norm(points - baseline[obj], axis=1).max())
+            for obj, points in candidates.items()
+        )
+        for obj, points in candidates.items():
+            bake_geometry(obj, points)
+        simulation.update({
+            "requested": True,
+            "applied": True,
+            "strength": strength,
+            "max_displacement_cm": max_movement * 100,
+        })
+        return simulation, quality
+
+    return {
+        "requested": True,
+        "applied": False,
+        "reason": "Drape would introduce additional intersections; retained geometric fit",
+        **simulation,
+    }, baseline_quality
+
+
+def fit_garment(body_path, garment_path, garment_id, output_path, result_path, simulate_cloth=False):
     bpy.ops.object.select_all(action="SELECT")
     bpy.ops.object.delete(use_global=False)
 
@@ -387,8 +448,7 @@ def fit_garment(body_path, garment_path, garment_id, output_path, result_path):
 
     vertex_count = 0
     initial_penetrations = 0
-    remaining = 0
-    intersections = 0
+    quality = {}
     for obj in garments:
         if obj.data.users > 1:
             obj.data = obj.data.copy()
@@ -397,11 +457,17 @@ def fit_garment(body_path, garment_path, garment_id, output_path, result_path):
         world = world_vertices(obj)
         points = fitter.fit(world)
         initial_penetrations += resolve_collisions(points, tree)
-        intersections += correct_intersecting_faces(obj, points, tree)
+        contacts = correct_intersecting_faces(obj, points, tree)
         bake_geometry(obj, points)
         final_points = world_vertices(obj)
         vertex_count += len(final_points)
-        remaining += remaining_penetrations(final_points, tree)
+        quality[obj] = (remaining_penetrations(final_points, tree), contacts)
+
+    simulation = {"requested": False, "applied": False}
+    if simulate_cloth:
+        simulation, quality = apply_cloth_preview(
+            body, garments, garment_id, landmarks, tree, quality,
+        )
 
     bpy.ops.object.select_all(action="DESELECT")
     for obj in garments:
@@ -411,8 +477,9 @@ def fit_garment(body_path, garment_path, garment_id, output_path, result_path):
     stats = {
         "vertices": vertex_count,
         "initial_penetrations": initial_penetrations,
-        "remaining_penetrations": remaining,
-        "surface_intersections": intersections,
+        "remaining_penetrations": sum(value[0] for value in quality.values()),
+        "surface_intersections": sum(value[1] for value in quality.values()),
+        "cloth_simulation": simulation,
     }
     Path(result_path).write_text(json.dumps(stats), encoding="utf-8")
     print("VESTORA FIT RESULT", stats, flush=True)
@@ -425,5 +492,6 @@ if __name__ == "__main__":
     parser.add_argument("--garment-id", required=True, choices=GARMENT_PROFILES)
     parser.add_argument("--output", required=True)
     parser.add_argument("--result", required=True)
+    parser.add_argument("--simulate-cloth", action="store_true")
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1 :])
-    fit_garment(args.body, args.garment, args.garment_id, args.output, args.result)
+    fit_garment(args.body, args.garment, args.garment_id, args.output, args.result, args.simulate_cloth)

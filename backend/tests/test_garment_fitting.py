@@ -1,5 +1,6 @@
 """Integration regression for the bundled garments on different avatar sizes."""
 
+import argparse
 import json
 import struct
 import subprocess
@@ -40,8 +41,8 @@ def garment_size(path):
     )
 
 
-def fit(body_name, garment_id, profile):
-    stem = f"{body_name}_{garment_id}"
+def fit(body_name, garment_id, profile, simulate_cloth=False):
+    stem = f"{body_name}_{garment_id}" + ("_cloth" if simulate_cloth else "")
     output = FIT_DIR / f"{stem}.glb"
     result_file = FIT_DIR / f"{stem}.json"
     output.unlink(missing_ok=True)
@@ -55,6 +56,8 @@ def fit(body_name, garment_id, profile):
         "--garment-id", garment_id,
         "--output", str(output), "--result", str(result_file),
     ]
+    if simulate_cloth:
+        command.append("--simulate-cloth")
     run = subprocess.run(
         command, capture_output=True, text=True, encoding="utf-8",
         errors="replace", timeout=TIMEOUT, cwd=PROJECT_ROOT,
@@ -65,12 +68,22 @@ def fit(body_name, garment_id, profile):
     metrics = json.loads(result_file.read_text(encoding="utf-8"))
     assert metrics["vertices"] > 0, f"{stem}: missing fitted vertices"
     assert metrics["remaining_penetrations"] == 0, f"{stem}: residual inside vertices: {metrics}"
+    assert metrics["surface_intersections"] == 0, f"{stem}: residual triangle intersections: {metrics}"
+    simulation = metrics["cloth_simulation"]
+    assert simulation["requested"] is simulate_cloth
+    if simulate_cloth:
+        assert simulation["applied"], f"{stem}: cloth drape was not accepted: {simulation}"
+        assert simulation["frames"] > 1 and simulation["proxy_vertices"] > 0
+        assert simulation["max_displacement_cm"] > 0.1, f"{stem}: cloth did not move"
     size = garment_size(output)
     print(f"PASS {stem}: size={tuple(round(value, 3) for value in size)}, {metrics}", flush=True)
     return size
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--simulate-cloth", action="store_true")
+    args = parser.parse_args()
     FIT_DIR.mkdir(parents=True, exist_ok=True)
     sizes = {}
     for body_name in ("small", "large"):
@@ -79,7 +92,7 @@ def main():
         if result["status"] != "PASS":
             raise AssertionError(f"Body generation failed: {result}")
         for garment_id, profile in GARMENT_PROFILES.items():
-            sizes[body_name, garment_id] = fit(body_name, garment_id, profile)
+            sizes[body_name, garment_id] = fit(body_name, garment_id, profile, args.simulate_cloth)
 
     for garment_id in GARMENT_PROFILES:
         small = sizes["small", garment_id]

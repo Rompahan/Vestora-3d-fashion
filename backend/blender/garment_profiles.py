@@ -60,6 +60,7 @@ GARMENT_PROFILES = {
         "radii": [0.340, 0.270, 0.135],
         "blend_x": (0.720, 1.265),
         "blend_z": (4.950, 5.500),
+        "low_cuff_blend": True,
         "hem_offset": -0.015,
         "ease": 0.028,
         "sleeve_ease": 0.040,

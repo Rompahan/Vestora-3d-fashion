@@ -530,6 +530,7 @@ def generate_body(
 class GarmentFitRequest(BaseModel):
     body_id: str = Field(pattern=r"^[0-9a-f]{32}$")
     garment_id: str
+    simulate_cloth: bool = False
 
 
 def has_fitting_landmarks(path: Path) -> bool:
@@ -587,6 +588,8 @@ def fit_garment(request: GarmentFitRequest):
                 "--output", str(temporary_glb),
                 "--result", str(result_path),
             ]
+            if request.simulate_cloth:
+                command.append("--simulate-cloth")
             result = subprocess.run(
                 command, capture_output=True, text=True, encoding="utf-8",
                 errors="replace", timeout=GENERATION_TIMEOUT, cwd=PROJECT_ROOT,
@@ -603,6 +606,14 @@ def fit_garment(request: GarmentFitRequest):
                 raise ValueError("Invalid fitting metrics")
             if not metrics["vertices"] or metrics["remaining_penetrations"] > metrics["vertices"]:
                 raise ValueError("Invalid fitting vertex counts")
+            simulation = metrics.get("cloth_simulation")
+            if (
+                not isinstance(simulation, dict)
+                or simulation.get("requested") is not request.simulate_cloth
+                or type(simulation.get("applied")) is not bool
+                or (simulation["applied"] and not request.simulate_cloth)
+            ):
+                raise ValueError("Invalid cloth simulation status")
             temporary_glb.replace(output_path)
 
     except subprocess.TimeoutExpired:

@@ -149,12 +149,22 @@ const defaultMeasurements = Object.fromEntries(
 
 function DressingRoom() {
   const [activeGarment, setActiveGarment] = useState('shirt')
+  const [simulateCloth, setSimulateCloth] = useState(false)
   const [bodyId, setBodyId] = useState<string | null>(null)
   const [fitState, setFitState] = useState<{
     key: string
     result: {
       modelUrl: string
-      metrics: { remaining_penetrations: number, surface_intersections: number }
+      metrics: {
+        remaining_penetrations: number
+        surface_intersections: number
+        cloth_simulation?: {
+          requested: boolean
+          applied: boolean
+          max_displacement_cm?: number
+          reason?: string
+        }
+      }
     } | null
     error: string | null
   } | null>(null)
@@ -176,7 +186,7 @@ function DressingRoom() {
     { id: 'jacket', name: 'Jacket' },
   ]
 
-  const fitKey = bodyId ? bodyId + ':' + activeGarment + ':' + fitAttempt : null
+  const fitKey = bodyId ? bodyId + ':' + activeGarment + ':' + simulateCloth + ':' + fitAttempt : null
   const currentState = fitState?.key === fitKey ? fitState : null
   const currentFit = currentState?.result
   const fitError = currentState?.error
@@ -198,7 +208,11 @@ function DressingRoom() {
         const response = await fetch(apiBaseUrl + '/api/garment/fit', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ body_id: bodyId, garment_id: activeGarment }),
+          body: JSON.stringify({
+            body_id: bodyId,
+            garment_id: activeGarment,
+            simulate_cloth: simulateCloth,
+          }),
           signal: controller.signal,
         })
         const data = await response.json()
@@ -222,7 +236,7 @@ function DressingRoom() {
     }
     void fit()
     return () => controller.abort()
-  }, [bodyId, activeGarment, fitKey])
+  }, [bodyId, activeGarment, simulateCloth, fitKey])
 
   useEffect(() => {
     return () => {
@@ -401,12 +415,22 @@ function DressingRoom() {
                   {activeGarment === item.id && <span className="w-2 h-2 rounded-full bg-[#1a1a1a]"></span>}
                 </button>
               ))}
+              <label className="flex items-center gap-3 py-2 text-xs text-gray-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={simulateCloth}
+                  disabled={isFitting}
+                  onChange={event => setSimulateCloth(event.target.checked)}
+                  className="accent-[#D8B4FE]"
+                />
+                <span>Fabric drape (preview)</span>
+              </label>
               {!bodyId && (
                 <p className="text-xs text-gray-400">Generate a body to fit the selected garment.</p>
               )}
               {isFitting && (
                 <p role="status" className="text-xs text-purple-300">
-                  {isModelLoading ? 'Loading fitted garment…' : 'Fitting garment to avatar…'}
+                  {isModelLoading ? 'Loading fitted garment…' : simulateCloth ? 'Simulating fabric drape…' : 'Fitting garment to avatar…'}
                 </p>
               )}
               {fitError && (
@@ -416,11 +440,18 @@ function DressingRoom() {
                 </div>
               )}
               {currentFit && !isModelLoading && (
-                <p role="status" className="text-xs text-gray-300">
-                  {currentFit.metrics.remaining_penetrations > 0 || currentFit.metrics.surface_intersections > 0
+                <div role="status" className="text-xs text-gray-300 space-y-1">
+                  <p>{currentFit.metrics.remaining_penetrations > 0 || currentFit.metrics.surface_intersections > 0
                     ? 'Fitted — residual surface contacts remain.'
-                    : 'Fitted to avatar.'}
-                </p>
+                    : 'Fitted to avatar.'}</p>
+                  {currentFit.metrics.cloth_simulation?.requested && (
+                    <p className={currentFit.metrics.cloth_simulation.applied ? 'text-purple-300' : 'text-amber-300'}>
+                      {currentFit.metrics.cloth_simulation.applied
+                        ? 'Fabric drape simulated.'
+                        : 'Fabric drape unavailable. Geometric fit retained.'}
+                    </p>
+                  )}
+                </div>
               )}
             </div>
           </div>
