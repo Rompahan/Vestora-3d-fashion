@@ -242,6 +242,20 @@ class Fitter:
 
         self.applied_design = {**design, "length_delta_cm": hem_delta, "sleeve_delta_cm": round(sum(sleeve_deltas) / 2, 2)}
 
+    def guide_measurements(self):
+        # These are the fitting targets before collision correction and drape.
+        # Widths are straight cross-section spans in the upright 3D pose.
+        rings = self.target_torso
+        measurements = {
+            "torso_height": (rings[-1, 0] - rings[0, 0]) * 100,
+            "chest_width": rings[2, 1] * 200,
+            "waist_width": rings[1, 1] * 200,
+            "hem_width": rings[0, 1] * 200,
+        }
+        for side, (_, target, _) in self.arms.items():
+            measurements[f"sleeve_{side}_length"] = np.linalg.norm(np.diff(target, axis=0), axis=1).sum() * 100
+        return {key: round(float(value), 2) for key, value in measurements.items()}
+
     def fit(self, points):
         fitted = fit_torso(points, self.source_torso, self.target_torso)
         lateral = np.abs(points[:, 0])
@@ -501,6 +515,7 @@ def fit_garment(body_path, garment_path, garment_id, output_path, result_path, s
         "cloth_simulation": simulation,
         "design": design,
         "applied_design": fitter.applied_design,
+        "fitting_guides_cm": fitter.guide_measurements(),
     }
     Path(result_path).write_text(json.dumps(stats), encoding="utf-8")
     print("VESTORA FIT RESULT", stats, flush=True)
