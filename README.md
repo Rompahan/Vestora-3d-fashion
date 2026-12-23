@@ -181,7 +181,7 @@ python -m unittest backend.tests.test_tech_pack
 docker compose up --build -d --wait
 ```
 
-Откройте `http://127.0.0.1:8080/app`. Контейнер включает production-сборку Frontend, FastAPI, Blender 4.5.13 и MPFB 2.0.18; Body Engine и Garment Fitting выполняются через ограниченную SQLite-очередь. Модели, записи Tech Pack и статусы задач хранятся в постоянном Docker volume `vestora-data`. HTTPS-конфигурация VPS, резервные копии и проверки описаны в [руководстве по деплою](deploy/README.md).
+Для Linux ARM64 (Oracle Ampere A1) укажите `VESTORA_PLATFORM=linux/arm64` перед командой. Откройте `http://127.0.0.1:8080/app`. Контейнер включает production-сборку Frontend, FastAPI, Blender 4.5.13 (x86_64) или 4.3.2 (ARM64) и MPFB 2.0.18. Body Engine и Garment Fitting выполняются через ограниченную SQLite-очередь. Модели, записи Tech Pack и статусы задач хранятся в постоянном Docker volume `vestora-data`. HTTPS-конфигурация VPS, резервные копии и проверки описаны в [руководстве по деплою](deploy/README.md).
 
 ## 🛠 Устранение неполадок
 
