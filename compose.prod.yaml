@@ -1,0 +1,23 @@
+# Add this overlay on the VPS to expose the protected HTTPS staging site.
+services:
+  proxy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      VESTORA_DOMAIN: "${VESTORA_DOMAIN:?Set the DNS hostname}"
+      VESTORA_STAGING_USER: "${VESTORA_STAGING_USER:?Set the staging username}"
+      VESTORA_STAGING_PASSWORD_HASH: "${VESTORA_STAGING_PASSWORD_HASH:?Set the bcrypt hash}"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+volumes:
+  caddy-data:
+  caddy-config:

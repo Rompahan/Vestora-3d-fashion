@@ -4,7 +4,7 @@ import json
 import tempfile
 from pathlib import Path
 
-RECORDS_DIR = Path(__file__).resolve().parents[1] / "generated_records"
+from backend.app.storage import RECORDS_DIR
 
 
 def record_path(kind, identifier):

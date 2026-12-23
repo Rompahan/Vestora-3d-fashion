@@ -6,6 +6,7 @@ import * as THREE from 'three'
 import Landing from './Landing'
 import AIDesign from './components/AIDesign'
 import TechPack from './components/TechPack'
+import { runJob, type ActiveJobStatus } from './components/jobs'
 import { defaultDesign, type GarmentDesign, type DesignResult } from './components/designTypes'
 
 const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000').trim().replace(/\/+$/, '')
@@ -150,6 +151,31 @@ const defaultMeasurements = Object.fromEntries(
   measurementFields.map(({ key, initial }) => [key, initial])
 ) as MeasurementInputs
 
+type FitMetrics = {
+  applied_design?: GarmentDesign
+  remaining_penetrations: number
+  surface_intersections: number
+  cloth_simulation?: {
+    requested: boolean
+    applied: boolean
+    max_displacement_cm?: number
+    reason?: string
+  }
+}
+
+type FitResponse = {
+  model_url: string
+  fit_id: string
+  tech_pack_body_available: boolean
+  fit_metrics: FitMetrics
+}
+
+type BodyResponse = {
+  model_url: string
+  body_id: string
+  actual_measurements: Measurements
+}
+
 function DressingRoom() {
   const [activeGarment, setActiveGarment] = useState('shirt')
   const [simulateCloth, setSimulateCloth] = useState(false)
@@ -167,27 +193,19 @@ function DressingRoom() {
       modelUrl: string
       fitId: string
       bodyMeasurementsAvailable: boolean
-      metrics: {
-        applied_design?: GarmentDesign
-        remaining_penetrations: number
-        surface_intersections: number
-        cloth_simulation?: {
-          requested: boolean
-          applied: boolean
-          max_displacement_cm?: number
-          reason?: string
-        }
-      }
+      metrics: FitMetrics
     } | null
     error: string | null
   } | null>(null)
   const [fitAttempt, setFitAttempt] = useState(0)
+  const [fitProgress, setFitProgress] = useState<{ key: string; status: ActiveJobStatus } | null>(null)
   const [loadedGarmentUrl, setLoadedGarmentUrl] = useState<string | null>(null)
   const [name, setName] = useState('')
   const [measurements, setMeasurements] = useState<MeasurementInputs>(defaultMeasurements)
   const [actualMeasurements, setActualMeasurements] = useState<Measurements | null>(null)
   const [bodyModelUrl, setBodyModelUrl] = useState('/avatar.glb')
   const [isBodyGenerating, setIsBodyGenerating] = useState(false)
+  const [bodyProgress, setBodyProgress] = useState<ActiveJobStatus>("queued")
   const [bodyError, setBodyError] = useState<string | null>(null)
 
   const [customTexture, setCustomTexture] = useState<string | null>(null)
@@ -218,19 +236,10 @@ function DressingRoom() {
 
     const fit = async () => {
       try {
-        const response = await fetch(apiBaseUrl + '/api/garment/fit', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            body_id: bodyId,
-            garment_id: activeGarment,
-            simulate_cloth: simulateCloth,
-            design: activeDesign,
-          }),
-          signal: controller.signal,
-        })
-        const data = await response.json()
-        if (!response.ok) throw new Error(data?.detail?.message || data?.detail || 'Garment fitting failed')
+        const data = await runJob<FitResponse>(apiBaseUrl, 'fit', {
+          body_id: bodyId, garment_id: activeGarment,
+          simulate_cloth: simulateCloth, design: activeDesign,
+        }, status => setFitProgress({ key: fitKey, status }), controller.signal)
         if (!controller.signal.aborted) {
           setFitState({
             key: fitKey,
@@ -311,28 +320,7 @@ function DressingRoom() {
     setIsBodyGenerating(true)
 
     try {
-      const response = await fetch(
-        apiBaseUrl + '/api/body/generate',
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(payload),
-        }
-      )
-
-      const data = await response.json()
-
-      if (!response.ok) {
-        const detail = data?.detail
-        const message = Array.isArray(detail)
-          ? detail.map((error) => error.msg).join('; ')
-          : typeof detail === 'string'
-            ? detail
-            : detail?.message
-        throw new Error(message || 'Body generation failed')
-      }
+      const data = await runJob<BodyResponse>(apiBaseUrl, 'body', payload, setBodyProgress)
 
       const fullModelUrl =
         apiBaseUrl + data.model_url
@@ -428,7 +416,7 @@ function DressingRoom() {
   "
 >
   {isBodyGenerating
-    ? 'Generating Body...'
+    ? bodyProgress === 'queued' ? 'Waiting for Blender…' : 'Generating Body...'
     : 'Generate Body'}
 </button>
 
@@ -488,7 +476,7 @@ function DressingRoom() {
               )}
               {isFitting && (
                 <p role="status" className="text-xs text-purple-300">
-                  {isModelLoading ? 'Loading fitted garment…' : simulateCloth ? 'Simulating fabric drape…' : 'Fitting garment to avatar…'}
+                  {isModelLoading ? 'Loading fitted garment…' : fitProgress?.key !== fitKey || fitProgress.status === 'queued' ? 'Waiting for Blender…' : simulateCloth ? 'Simulating fabric drape…' : 'Fitting garment to avatar…'}
                 </p>
               )}
               {fitError && (

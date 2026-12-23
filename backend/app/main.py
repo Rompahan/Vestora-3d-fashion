@@ -4,19 +4,23 @@ import os
 import struct
 import subprocess
 import tempfile
+import time
 import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Path as ApiPath, Request
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from backend.app.ai_design import (
     DesignProviderError, DesignRequest, GarmentDesign, design_provider, interpret_design,
 )
+from backend.app.jobs import JobQueue
+from backend.app.storage import GENERATED_DIR, RECORDS_DIR
 from backend.app.fit_records import read_record, record_path, write_record
 from backend.app.tech_pack import TechPackRequest, export_tech_pack, uploaded_reference
 from backend.blender_config import get_blender_executable
@@ -33,8 +37,6 @@ PROJECT_ROOT = BACKEND_DIR.parent
 
 BLENDER_DIR = BACKEND_DIR / "blender"
 
-GENERATED_DIR = BACKEND_DIR / "generated"
-
 BASE_HUMAN_PATH = BLENDER_DIR / "base_human.blend"
 
 GENERATE_SCRIPT_PATH = BLENDER_DIR / "generate_body.py"
@@ -43,7 +45,12 @@ GARMENT_DIR = PROJECT_ROOT / "public"
 
 BLENDER_EXECUTABLE = get_blender_executable()
 
-GENERATION_TIMEOUT = 180
+GENERATION_TIMEOUT = int(os.environ.get("VESTORA_GENERATION_TIMEOUT", "180"))
+BLENDER_THREADS = int(os.environ.get("VESTORA_BLENDER_THREADS", "0"))
+MAX_JOBS = int(os.environ.get("VESTORA_MAX_JOBS", "16"))
+FRONTEND_DIR = Path(os.environ["VESTORA_FRONTEND_DIR"]).resolve() if os.environ.get("VESTORA_FRONTEND_DIR") else None
+if GENERATION_TIMEOUT < 1 or BLENDER_THREADS < 0 or MAX_JOBS < 1:
+    raise ValueError("Invalid Vestora runtime limits")
 
 DEFAULT_CORS_ORIGINS = (
     "http://localhost:5173,http://127.0.0.1:5173,"
@@ -68,7 +75,28 @@ logger = logging.getLogger("uvicorn.error")
 # FASTAPI
 # ==================================================
 
+def run_job(kind, payload):
+    if kind == "body":
+        return generate_body(BodyMeasurements.model_validate(payload))
+    if kind == "fit":
+        return fit_garment(GarmentFitRequest.model_validate(payload))
+    raise ValueError("Unknown job kind")
+
+
+job_queue = JobQueue(RECORDS_DIR / "jobs.sqlite3", run_job, capacity=MAX_JOBS)
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    job_queue.start()
+    try:
+        yield
+    finally:
+        job_queue.stop()
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title="VESTORA API",
     version="0.3.0",
     description=(
@@ -256,6 +284,7 @@ def health():
             engine_status.values()
         ),
         "components": engine_status,
+        "job_worker_ready": job_queue.ready,
         "garment_fitting_ready": (
             BLENDER_EXECUTABLE.is_file()
             and FIT_SCRIPT_PATH.is_file()
@@ -268,7 +297,6 @@ def health():
 # BODY GENERATION
 # ==================================================
 
-@app.post("/api/body/generate")
 def generate_body(
     measurements: BodyMeasurements,
 ):
@@ -324,6 +352,7 @@ def generate_body(
                 str(BLENDER_EXECUTABLE),
 
                 "--background",
+                "--threads", str(BLENDER_THREADS),
 
                 str(BASE_HUMAN_PATH),
 
@@ -576,7 +605,6 @@ def interpret_garment_design(request: DesignRequest):
         raise HTTPException(status_code=502, detail=str(error)) from error
 
 
-@app.post("/api/garment/fit")
 def fit_garment(request: GarmentFitRequest):
     profile = GARMENT_PROFILES.get(request.garment_id)
     if profile is None:
@@ -605,6 +633,7 @@ def fit_garment(request: GarmentFitRequest):
             command = [
                 str(BLENDER_EXECUTABLE),
                 "--background",
+                "--threads", str(BLENDER_THREADS),
                 "--factory-startup",
                 "--python-exit-code", "1",
                 "--python", str(FIT_SCRIPT_PATH),
@@ -713,3 +742,72 @@ def export_fitted_tech_pack(request: TechPackRequest):
         "Content-Disposition": f'attachment; filename="{filename}"',
         "Cache-Control": "no-store",
     })
+
+
+@app.get("/api/ready")
+def readiness():
+    status = health()
+    ready = (status["body_engine_ready"] and status["garment_fitting_ready"] and job_queue.ready
+             and os.access(GENERATED_DIR, os.W_OK) and os.access(RECORDS_DIR, os.W_OK))
+    if not ready:
+        raise HTTPException(503, "Vestora is not ready")
+    return {"status": "ready"}
+
+
+@app.post("/api/jobs/body", status_code=202)
+def submit_body(measurements: BodyMeasurements):
+    return job_queue.submit("body", measurements.model_dump())
+
+
+@app.post("/api/jobs/fit", status_code=202)
+def submit_fit(request: GarmentFitRequest):
+    return job_queue.submit("fit", request.model_dump())
+
+
+@app.get("/api/jobs/{job_id}")
+def get_job(response: Response, job_id: str = ApiPath(pattern=r"^[0-9a-f]{32}$")):
+    response.headers["Cache-Control"] = "no-store"
+    return job_queue.status(job_id)
+
+
+def complete_job(kind, payload):
+    # Preserve the original synchronous HTTP contract for existing API clients.
+    # Both old and new entry points use the same bounded Blender worker.
+    identifier = job_queue.submit(kind, payload)["job_id"]
+    while True:
+        job = job_queue.status(identifier)
+        if job["status"] == "succeeded":
+            return job["result"]
+        if job["status"] == "failed":
+            raise HTTPException(job["status_code"], job["error"])
+        time.sleep(0.25)
+
+
+@app.post("/api/body/generate")
+def generate_body_http(measurements: BodyMeasurements):
+    return complete_job("body", measurements.model_dump())
+
+
+@app.post("/api/garment/fit")
+def fit_garment_http(request: GarmentFitRequest):
+    return complete_job("fit", request.model_dump())
+
+
+if FRONTEND_DIR is not None:
+    if not (FRONTEND_DIR / "index.html").is_file():
+        raise RuntimeError("VESTORA_FRONTEND_DIR has no production build")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    def serve_frontend(path: str, request: Request):
+        # API typos and missing assets keep normal 404 semantics. Browser
+        # navigation to React Router routes receives the same index.html.
+        if path.split("/", 1)[0] in {"api", "generated"}:
+            raise HTTPException(404, "Not found")
+        target = (FRONTEND_DIR / path).resolve()
+        if not target.is_relative_to(FRONTEND_DIR):
+            raise HTTPException(404, "Not found")
+        if target.is_file():
+            return FileResponse(target, headers={"Cache-Control": "no-cache"} if target.name == "index.html" else None)
+        if not path or ("text/html" in request.headers.get("accept", "") and not Path(path).suffix):
+            return FileResponse(FRONTEND_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+        raise HTTPException(404, "Not found")

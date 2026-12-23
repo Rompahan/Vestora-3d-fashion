@@ -42,6 +42,7 @@ venv/
 .env
 .env.*
 !.env.example
+!deploy/env.example
 
 # ==========================================
 # VESTORA — Blender temporary files

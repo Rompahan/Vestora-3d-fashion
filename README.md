@@ -173,6 +173,16 @@ Tech Pack создаётся из сохранённого результата 
 python -m unittest backend.tests.test_tech_pack
 ```
 
+### 8. Docker и Linux VPS
+
+Для развёртывания всего приложения на Linux x86_64 с Docker Engine и Compose v2 выполните из корня репозитория:
+
+```bash
+docker compose up --build -d --wait
+```
+
+Откройте `http://127.0.0.1:8080/app`. Контейнер включает production-сборку Frontend, FastAPI, Blender 4.5.13 и MPFB 2.0.18; Body Engine и Garment Fitting выполняются через ограниченную SQLite-очередь. Модели, записи Tech Pack и статусы задач хранятся в постоянном Docker volume `vestora-data`. HTTPS-конфигурация VPS, резервные копии и проверки описаны в [руководстве по деплою](deploy/README.md).
+
 ## 🛠 Устранение неполадок
 
 - **CORS Error** — убедитесь, что адрес Frontend присутствует в `VESTORA_CORS_ORIGINS`.
