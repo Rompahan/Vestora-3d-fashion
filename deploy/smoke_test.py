@@ -1,6 +1,8 @@
 """Synthetic end-to-end check of a running deployment; no Gemini key required."""
 
 import argparse
+import base64
+import os
 import io
 import json
 import time
@@ -16,6 +18,9 @@ class Client:
     def call(self, path, payload=None, headers=None):
         request = urllib.request.Request(self.url + path, data=json.dumps(payload).encode() if payload is not None else None,
                                          headers={"Content-Type": "application/json", **(headers or {})})
+        if os.environ.get("VESTORA_PASSWORD"):
+            login = ("preview:" + os.environ["VESTORA_PASSWORD"]).encode()
+            request.add_unredirected_header("Authorization", "Basic " + base64.b64encode(login).decode())
         try:
             with urllib.request.urlopen(request, timeout=60) as response:
                 return response.read()

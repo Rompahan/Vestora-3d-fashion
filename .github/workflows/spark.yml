@@ -1,0 +1,23 @@
+name: Spark preview
+on:
+  pull_request:
+    paths: ['deploy/spark/**', '.github/workflows/spark.yml', 'deploy/smoke_test.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: docker build -t vestora-build .
+      - run: bash deploy/spark/test.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vestora-spark-linux-x64
+          path: out/vestora-spark.tar.gz
+          compression-level: 0
+          retention-days: 3

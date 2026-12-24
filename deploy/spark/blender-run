@@ -1,0 +1,3 @@
+#!/bin/sh
+unset PYTHONHOME PYTHONPATH VESTORA_PASSWORD
+exec "$(dirname "$0")/blender/blender" "$@"
