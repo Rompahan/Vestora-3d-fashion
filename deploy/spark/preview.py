@@ -2,6 +2,7 @@
 import base64
 import os
 import secrets
+import shutil
 from pathlib import Path
 
 from starlette.responses import PlainTextResponse
@@ -27,8 +28,13 @@ async def app(scope, receive, send):
     if scope["method"] == "POST" and scope["path"] in {
         "/api/jobs/body", "/api/jobs/fit", "/api/body/generate", "/api/garment/fit"
     }:
-        used = sum(p.stat().st_size for p in DATA_DIR.rglob("*") if p.is_file())
-        if used >= 200_000_000:
+        used = 0
+        for path in DATA_DIR.rglob("*"):
+            try:
+                used += path.stat().st_size
+            except FileNotFoundError:
+                continue  # Temporary fitting files may disappear during polling.
+        if used >= 200_000_000 or shutil.disk_usage(DATA_DIR).free < 120_000_000:
             return await PlainTextResponse("Preview storage full", 507)(scope, receive, send)
 
     async def private(message):

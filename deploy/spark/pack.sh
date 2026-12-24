@@ -13,7 +13,7 @@ cp -L /usr/local/bin/python3.11 python/bin/python
 cp -L /usr/local/lib/libpython3.11.so.1.0 python/lib/
 cp -a /home/vestora/.config/blender/4.5 profile
 # Headless mesh processing uses neither Cycles GPU kernels nor bundled asset libraries.
-rm -rf blender/4.5/{cycles,datafiles/assets,datafiles/studiolights,datafiles/locale} \
+rm -rf blender/lib/mesa blender/4.5/{cycles,datafiles/assets,datafiles/studiolights,datafiles/locale} \
   blender/{blender-launcher,blender-softwaregl,blender-thumbnailer} \
   python/lib/python3.11/site-packages/{pip,pip-*,setuptools,setuptools-*,wheel,wheel-*}
 find . -name __pycache__ -type d -prune -exec rm -rf {} +
@@ -27,6 +27,5 @@ while read -r lib; do
   esac
   cp -L "$lib" libs/
 done < /tmp/libs
-du -sm * blender/4.5/* | sort -rn | head -30
-du -sm blender/lib/* | sort -rn | head -20
+du -sm * | sort -rn
 tar czf /out/vestora-spark.tar.gz .

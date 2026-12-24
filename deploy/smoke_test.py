@@ -2,9 +2,9 @@
 
 import argparse
 import base64
-import os
 import io
 import json
+import os
 import time
 import urllib.error
 import urllib.request
@@ -60,6 +60,7 @@ def check_pack(client, fit):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--url", default="http://127.0.0.1:8080")
+    parser.add_argument("--all-garments", action="store_true", help="Check shirt and hoodie in addition to jacket")
     parser.add_argument("--fit-record", help="Write fitting result to a local JSON file for a restart check")
     parser.add_argument("--verify-existing", help="Recheck the result after restarting the deployment")
     args = parser.parse_args()
@@ -82,6 +83,14 @@ def main():
     assert fit["fit_metrics"]["cloth_simulation"]["applied"]
     print("PASS: queued Garment Fitting, drape and AI Design", flush=True)
     check_pack(client, fit)
+    if args.all_garments:
+        for item in ("shirt", "hoodie"):
+            other = client.job("fit", {"body_id": body["body_id"], "garment_id": item,
+                                       "simulate_cloth": False})
+            assert other["fit_metrics"]["remaining_penetrations"] == 0
+            assert other["fit_metrics"]["surface_intersections"] == 0
+            print("PASS: queued fitting", item, flush=True)
+            check_pack(client, other)
     if args.fit_record:
         with open(args.fit_record, "w", encoding="utf-8") as file:
             json.dump(fit, file)
