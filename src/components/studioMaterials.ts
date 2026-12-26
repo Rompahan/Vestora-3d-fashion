@@ -1,0 +1,74 @@
+import * as THREE from 'three'
+
+// Render-only mannequin finish. The body and garment stay in metre coordinates.
+export function mannequin(tone: string, height: number) {
+  const material = new THREE.MeshStandardMaterial({ color: tone, roughness: 0.62 })
+  material.onBeforeCompile = shader => {
+    shader.uniforms.bodyHeight = { value: height }
+    shader.vertexShader = 'varying vec3 studioPosition;\n' + shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      '#include <begin_vertex>\nstudioPosition = (modelMatrix * vec4(transformed, 1.0)).xyz;'
+    )
+    // A fitted base layer on the hips, without another shell that could clip
+    // through the hem. Restrict the mask laterally so it never colours hands.
+    shader.fragmentShader = 'varying vec3 studioPosition;\nuniform float bodyHeight;\n' +
+      shader.fragmentShader.replace('#include <color_fragment>', `
+        #include <color_fragment>
+        vec3 p = studioPosition / bodyHeight;
+        float edge = max(fwidth(p.y), 0.0003);
+        float band = smoothstep(-0.144-edge, -0.144+edge, p.y)
+                   * (1.0-smoothstep(0.067-edge, 0.067+edge, p.y))
+                   * (1.0-smoothstep(0.185, 0.20, abs(p.x)));
+        float trim = smoothstep(0.054-edge, 0.054+edge, p.y);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.031, 0.036, 0.051) * (1.0 - 0.35*trim), band);
+      `)
+  }
+  return material
+}
+
+// Tileable tangent-space relief. Mipmaps fade out the yarn at full-body scale.
+export function weave(fleece: boolean) {
+  const size = 128
+  const n = new THREE.Vector3()
+  const data = new Uint8Array(size * size * 4)
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const u = Math.PI * x / 8
+      const v = Math.PI * y / 8
+      const dx = Math.sin(2 * u + (fleece ? 1.4 : 0.6) * Math.cos(v))
+      const dy = Math.cos(2 * v) * Math.sin(u)
+      n.set(dx, dy, 1.6).normalize()
+      const i = (y * size + x) * 4
+      data[i] = Math.round(127.5 * (n.x + 1))
+      data[i + 1] = Math.round(127.5 * (n.y + 1))
+      data[i + 2] = Math.round(127.5 * (n.z + 1))
+      data[i + 3] = 255
+    }
+  }
+  const texture = new THREE.DataTexture(data, size, size)
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping
+  texture.repeat.setScalar(fleece ? 23 : 35)
+  texture.generateMipmaps = true
+  texture.minFilter = THREE.LinearMipmapLinearFilter
+  texture.magFilter = THREE.LinearFilter
+  texture.needsUpdate = true
+  return texture
+}
+
+export function fabric(source: THREE.Material, kind: string, relief: THREE.Texture | null) {
+  if (!(source instanceof THREE.MeshStandardMaterial)) return source.clone()
+  const material = new THREE.MeshPhysicalMaterial()
+  // Preserve the GLB colour, print, alpha, sidedness and authored PBR maps.
+  THREE.MeshStandardMaterial.prototype.copy.call(material, source)
+  material.defines = { STANDARD: '', PHYSICAL: '' }
+  const fleece = kind === 'hoodie'
+  material.sheen = fleece ? 0.32 : kind === 'jacket' ? 0.09 : 0.16
+  material.sheenColor.copy(source.color).lerp(new THREE.Color(1, 1, 1), 0.2)
+  material.sheenRoughness = fleece ? 0.9 : 0.68
+  if (!source.roughnessMap) material.roughness = fleece ? 0.94 : 0.81
+  if (!source.normalMap && relief) {
+    material.normalMap = relief
+    material.normalScale.setScalar(fleece ? 0.36 : 0.24)
+  }
+  return material
+}
