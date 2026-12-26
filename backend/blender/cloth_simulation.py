@@ -27,14 +27,6 @@ def mesh_points(obj):
 
 
 def proxy_sources(garments, garment_id):
-    if garment_id == "shirt":
-        # Each sewn panel has outer, inner and rim surfaces. Simulate just
-        # the outer panels and transfer the result to their lining/stitches.
-        return [
-            obj for obj in garments
-            if not obj.name.startswith("StitchMatShape")
-            and not obj.name.endswith((".001", ".002"))
-        ]
     if garment_id == "jacket":
         # The small inner T-shirt is a fitted base layer.
         return [max(garments, key=lambda obj: len(obj.data.vertices))]
@@ -136,6 +128,8 @@ def run_cloth(proxy, body, garment_id, landmarks):
     fabric = FABRICS[garment_id]
     settings = cloth.settings
     settings.quality = 5
+    if garment_id == "shirt":
+        settings.time_scale = 0.40
     settings.mass = fabric["mass"]
     settings.tension_stiffness = fabric["tension"]
     settings.compression_stiffness = fabric["compression"]

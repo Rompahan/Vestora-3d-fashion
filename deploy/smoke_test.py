@@ -80,6 +80,7 @@ def main():
     fit = client.job("fit", {"body_id": body["body_id"], "garment_id": "jacket", "design": design["design"], "simulate_cloth": True})
     assert fit["fit_metrics"]["remaining_penetrations"] == 0
     assert fit["fit_metrics"]["surface_intersections"] == 0
+    assert fit["fit_metrics"]["self_intersections"] == 0
     assert fit["fit_metrics"]["cloth_simulation"]["applied"]
     print("PASS: queued Garment Fitting, drape and AI Design", flush=True)
     check_pack(client, fit)
@@ -89,6 +90,7 @@ def main():
                                        "simulate_cloth": False})
             assert other["fit_metrics"]["remaining_penetrations"] == 0
             assert other["fit_metrics"]["surface_intersections"] == 0
+            assert other["fit_metrics"]["self_intersections"] == 0
             print("PASS: queued fitting", item, flush=True)
             check_pack(client, other)
     if args.fit_record:

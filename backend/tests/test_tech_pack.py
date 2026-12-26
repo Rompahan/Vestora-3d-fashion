@@ -50,6 +50,7 @@ class TechPackTests(unittest.TestCase):
                         self.assertTrue(fit["tech_pack_body_available"])
                         self.assertEqual(fit["fit_metrics"]["remaining_penetrations"], 0)
                         self.assertEqual(fit["fit_metrics"]["surface_intersections"], 0)
+                        self.assertEqual(fit["fit_metrics"]["self_intersections"], 0)
                         if garment_id == "jacket":
                             self.assertTrue(fit["fit_metrics"]["cloth_simulation"]["applied"])
                         pdf = main.export_fitted_tech_pack(TechPackRequest(fit_id=fit["fit_id"], format="pdf"))

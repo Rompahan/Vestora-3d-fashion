@@ -288,11 +288,12 @@ def render_pdf(spec, front, back, reference):
     simulation = metrics["cloth_simulation"]
     status = "Applied" if simulation["applied"] else "Unavailable - geometric fit retained" if simulation["requested"] else "Disabled"
     y = row(pdf, "Residual inside vertices", str(metrics["remaining_penetrations"]), y)
-    y = row(pdf, "Surface intersection pairs", str(metrics["surface_intersections"]), y)
+    counts = f'{metrics["surface_intersections"]} / {metrics.get("self_intersections", "Not measured")}'
+    y = row(pdf, "Body / fabric intersection pairs", counts, y)
     y = row(pdf, "Physical drape preview", status, y)
     if simulation["applied"]:
         y = row(pdf, "Maximum simulated displacement", cm(simulation["max_displacement_cm"]) + " cm", y)
-    if metrics["remaining_penetrations"] or metrics["surface_intersections"]:
+    if metrics["remaining_penetrations"] or metrics["surface_intersections"] or metrics.get("self_intersections"):
         label(pdf, "Residual mesh contacts require review before sampling.", MARGIN + 6, y - 2, 10, True, PURPLE)
         y -= 22
     y = section(pdf, "Atelier approval checklist", y - 10)
