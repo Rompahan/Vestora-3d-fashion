@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+python3 -m unittest backend.tests.test_cleanup
 mkdir -p out
 docker run --rm --user root -v "$PWD/deploy:/app/deploy:ro" -v "$PWD/out:/out" vestora-build bash /app/deploy/spark/pack.sh
 # Separate 2 GB filesystem for the deployed tree, temporary files and data.

@@ -450,7 +450,27 @@ def annotate_surface(obj, tree):
         uv = uv.reshape(-1, 2)
         first = np.zeros((len(trim), 2), dtype=np.float32)
         first[indices] = uv
-        trim[indices[np.any(np.abs(first[indices] - uv) > 0.015, axis=1)]] = 1
+        # Decimation can leave isolated UV splits inside a flat panel.
+        # Only bind continuous chains, including open borders.
+        split = trim.astype(bool)
+        trim.fill(0)
+        split[indices[np.any(np.abs(first[indices] - uv) > 0.08, axis=1)]] = True
+        pairs = ends.reshape(-1, 2)
+        linked = pairs[split[pairs].all(axis=1)]
+        neighbors = {}
+        for a, b in linked:
+            neighbors.setdefault(a, []).append(b)
+            neighbors.setdefault(b, []).append(a)
+        while neighbors:
+            start = next(iter(neighbors))
+            stack, chain = [start], []
+            while stack:
+                v = stack.pop()
+                if v in neighbors:
+                    chain.append(v)
+                    stack.extend(neighbors.pop(v))
+            if len(chain) >= 32:
+                trim[chain] = 1
     mesh.attributes.new("_TRIM", "FLOAT", "POINT").data.foreach_set("value", trim)
 
 
