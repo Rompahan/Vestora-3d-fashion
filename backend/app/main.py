@@ -658,7 +658,7 @@ def fit_garment(request: GarmentFitRequest):
 
             with result_path.open("r", encoding="utf-8") as file:
                 metrics = json.load(file)
-            required = ("vertices", "initial_penetrations", "remaining_penetrations", "surface_intersections")
+            required = ("vertices", "initial_penetrations", "remaining_penetrations", "surface_intersections", "self_intersections")
             if any(type(metrics.get(key)) is not int or metrics[key] < 0 for key in required):
                 raise ValueError("Invalid fitting metrics")
             if not metrics["vertices"] or metrics["remaining_penetrations"] > metrics["vertices"]:

@@ -80,6 +80,7 @@ def fit(body_name, garment_id, profile, simulate_cloth=False, design=None):
     assert metrics["vertices"] > 0, f"{stem}: missing fitted vertices"
     assert metrics["remaining_penetrations"] == 0, f"{stem}: residual inside vertices: {metrics}"
     assert metrics["surface_intersections"] == 0, f"{stem}: residual triangle intersections: {metrics}"
+    assert metrics["self_intersections"] == 0, f"{stem}: fabric self intersections: {metrics}"
     simulation = metrics["cloth_simulation"]
     assert simulation["requested"] is simulate_cloth
     if simulate_cloth:
@@ -125,7 +126,7 @@ def main():
             assert any(abs(a - b) > 0.01 for a, b in zip(baseline, edited)), "Design did not change geometry"
         print("PASS: design changes geometry and exported materials for all three garments")
         return 0
-    for body_name in ("small", "large"):
+    for body_name in ("small", "medium", "alternate_proportions", "large"):
         body = next(item for item in TEST_BODIES if item["name"] == body_name)
         result = run_body(body)
         if result["status"] != "PASS":
@@ -139,7 +140,7 @@ def main():
         assert any(abs(a - b) > 0.01 for a, b in zip(small, large)), (
             f"{garment_id}: geometry did not adapt to different avatar sizes"
         )
-    print("PASS: all 3 garments fit two distinct avatars and change in dimensions")
+    print("PASS: all 3 garments fit four distinct avatars and change in dimensions")
     print(f"Models and metrics: {FIT_DIR}")
     return 0
 

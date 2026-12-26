@@ -12,6 +12,7 @@ from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import surface_fit
 from garment_profiles import GARMENT_PROFILES
 from cloth_simulation import cloth_displacements
 from garment_materials import apply_design_material
@@ -284,73 +285,6 @@ class Fitter:
         return fitted
 
 
-def resolve_collisions(points, tree, clearance=CLEARANCE):
-    # Cache shared positions within a mesh to keep UV seams aligned.
-    cache = {}
-    penetrations = 0
-    for i, point in enumerate(points):
-        key = tuple(point)
-        cached = cache.get(key)
-        if cached is not None:
-            corrected, was_inside = cached
-            points[i] = corrected
-            penetrations += was_inside
-            continue
-        position = Vector(point)
-        was_inside = False
-        for attempt in range(8):
-            nearest, normal, _, _ = tree.find_nearest(position)
-            signed = (position - nearest).dot(normal)
-            if attempt == 0:
-                was_inside = signed < -0.0001
-            if signed >= clearance - 0.0001:
-                break
-            # For a point inside a concave fold (e.g. armpit), moving along
-            # the closest-point direction can be safer than a face normal.
-            direction = (nearest - position).normalized() if signed < -0.0001 else normal
-            position = nearest + direction * clearance
-        corrected = tuple(position)
-        points[i] = corrected
-        cache[key] = (corrected, was_inside)
-        penetrations += was_inside
-    return penetrations
-
-
-def remaining_penetrations(points, tree):
-    count = 0
-    for p in points:
-        position = Vector(p)
-        nearest, normal, _, _ = tree.find_nearest(position)
-        if (position - nearest).dot(normal) < -0.0005:
-            count += 1
-    return count
-
-
-def correct_intersecting_faces(obj, points, body_tree):
-    """Increase clearance locally for triangles intersecting the skin."""
-    obj.data.calc_loop_triangles()
-    triangles = [tuple(triangle.vertices) for triangle in obj.data.loop_triangles]
-
-    def overlaps():
-        garment_tree = BVHTree.FromPolygons(points.tolist(), triangles, all_triangles=True)
-        return garment_tree.overlap(body_tree)
-
-    contacts = overlaps()
-    for clearance in (0.012, 0.020, 0.030):
-        if not contacts:
-            break
-        indices = np.unique([vertex for face, _ in contacts for vertex in triangles[face]])
-        affected = points[indices].copy()
-        resolve_collisions(affected, body_tree, clearance)
-        replacements = {tuple(points[index]): adjusted for index, adjusted in zip(indices, affected)}
-        for index, point in enumerate(points):
-            adjusted = replacements.get(tuple(point))
-            if adjusted is not None:
-                points[index] = adjusted
-        contacts = overlaps()
-    return len(contacts)
-
-
 def open_jacket_cuffs(garments, guide):
     matches = [
         obj for obj in garments
@@ -389,7 +323,11 @@ def subdivide_jacket(obj):
     mesh = bmesh.new()
     try:
         mesh.from_mesh(obj.data)
+        bmesh.ops.remove_doubles(mesh, verts=list(mesh.verts), dist=0.00001)
         bmesh.ops.subdivide_edges(mesh, edges=list(mesh.edges), cuts=2, use_grid_fill=True)
+        for _ in range(3):
+            bmesh.ops.smooth_vert(mesh, verts=list(mesh.verts), factor=0.35,
+                                  use_axis_x=True, use_axis_y=True, use_axis_z=True)
         mesh.to_mesh(obj.data)
     finally:
         mesh.free()
@@ -405,54 +343,92 @@ def bake_geometry(obj, points):
     obj.data.update()
 
 
-def apply_cloth_preview(body, garments, garment_id, landmarks, tree, baseline_quality):
-    """Apply simulated drape only when it preserves the geometric contact quality."""
+def prepare_shirt(garments):
+    # Render the sewn outer panels double-sided. The source has separate
+    # stitch tubes, overlapping linings and caps along each panel seam.
+    panels = [obj for obj in garments if not obj.name.startswith("StitchMatShape")
+              and not obj.name.endswith((".001", ".002"))]
+    if len(panels) != 10:
+        raise RuntimeError("Unexpected shirt panel layout")
+    bpy.ops.object.select_all(action="DESELECT")
+    for obj in panels:
+        obj.select_set(True)
+    shirt = panels[0]
+    bpy.context.view_layer.objects.active = shirt
+    bpy.ops.object.join()
+    bake_geometry(shirt, world_vertices(shirt))
+    mesh = bmesh.new()
+    try:
+        mesh.from_mesh(shirt.data)
+        bmesh.ops.remove_doubles(mesh, verts=list(mesh.verts), dist=0.00045)
+        for _ in range(8):
+            bmesh.ops.smooth_vert(mesh, verts=list(mesh.verts), factor=0.55,
+                                  use_axis_x=True, use_axis_y=True, use_axis_z=True)
+        mesh.to_mesh(shirt.data)
+    finally:
+        mesh.free()
+    for material in shirt.data.materials:
+        material.use_backface_culling = False
+    return [shirt]
+
+
+def bake_all(garments, points):
+    start = 0
+    for obj in garments:
+        end = start + len(obj.data.vertices)
+        bake_geometry(obj, points[start:end])
+        start = end
+
+
+def fit_surface(garments, fitter, tree, garment_id):
+    if garment_id == "jacket":
+        for obj in garments:
+            subdivide_jacket(obj)
+    parts = [world_vertices(obj) for obj in garments]
+    if garment_id == "jacket":
+        # Tuck the undershirt behind the placket before deforming both layers.
+        inner = min(parts, key=len)
+        inner[:, 0] *= 0.90
+        inner[:, 1] += 0.065
+    source = np.concatenate(parts)
+    faces = surface_fit.triangles(garments)
+    fitted = surface_fit.warp(source, fitter.fit(source))
+    initial = surface_fit.inside_count(fitted, tree)
+    surface_fit.clear_skin(fitted, tree)
+    fitted = fitted.astype(np.float32)
+    return fitted, faces, initial, surface_fit.quality(fitted, faces, tree)
+
+
+def apply_cloth_preview(body, garments, garment_id, landmarks, tree, baseline, faces, quality):
     try:
         displacements, simulation = cloth_displacements(body, garments, garment_id, landmarks)
     except RuntimeError as error:
-        print(f"VESTORA: Cloth preview unavailable: {error}", flush=True)
-        return {"requested": True, "applied": False, "reason": str(error)}, baseline_quality
+        return {"requested": True, "applied": False, "reason": str(error)}, quality
 
-    baseline = {obj: world_vertices(obj) for obj in displacements}
-    original_penetrations = sum(quality[0] for quality in baseline_quality.values())
-    original_contacts = sum(quality[1] for quality in baseline_quality.values())
+    # Transfer one filtered displacement field to all visible layers. In
+    # particular the lining must follow the jacket instead of cutting it.
+    samples = np.concatenate([world_vertices(obj) for obj in displacements])
+    offsets = np.concatenate(list(displacements.values()))
+    delta = surface_fit.field(baseline, samples, offsets, 0.030)
     for strength in (0.65, 0.35, 0.15):
-        candidates = {}
-        quality = baseline_quality.copy()
-        for obj, delta in displacements.items():
-            points = baseline[obj] + strength * delta
-            resolve_collisions(points, tree)
-            contacts = correct_intersecting_faces(obj, points, tree)
-            points = np.asarray(points, dtype=np.float32)
-            quality[obj] = (remaining_penetrations(points, tree), contacts)
-            candidates[obj] = points
-
-        if (
-            sum(value[0] for value in quality.values()) > original_penetrations
-            or sum(value[1] for value in quality.values()) > original_contacts
-        ):
+        candidate = baseline + strength * delta
+        surface_fit.clear_skin(candidate, tree)
+        result = surface_fit.quality(candidate, faces, tree)
+        if any(result[key] > quality[key] for key in quality):
             continue
-
-        max_movement = max(
-            float(np.linalg.norm(points - baseline[obj], axis=1).max())
-            for obj, points in candidates.items()
-        )
-        for obj, points in candidates.items():
-            bake_geometry(obj, points)
+        bake_all(garments, candidate)
         simulation.update({
             "requested": True,
             "applied": True,
             "strength": strength,
-            "max_displacement_cm": max_movement * 100,
+            "max_displacement_cm": float(np.linalg.norm(candidate - baseline, axis=1).max()) * 100,
         })
-        return simulation, quality
-
+        return simulation, result
     return {
-        "requested": True,
-        "applied": False,
+        "requested": True, "applied": False,
         "reason": "Drape would introduce additional intersections; retained geometric fit",
         **simulation,
-    }, baseline_quality
+    }, quality
 
 
 def fit_garment(body_path, garment_path, garment_id, output_path, result_path, simulate_cloth=False, design=None):
@@ -478,27 +454,17 @@ def fit_garment(body_path, garment_path, garment_id, output_path, result_path, s
     if "closed_cuff_faces" in profile:
         open_jacket_cuffs(garments, profile["closed_cuff_faces"])
 
-    vertex_count = 0
-    initial_penetrations = 0
-    quality = {}
+    if garment_id == "shirt":
+        garments = prepare_shirt(garments)
     for obj in garments:
         if obj.data.users > 1:
             obj.data = obj.data.copy()
-        if garment_id == "jacket":
-            subdivide_jacket(obj)
-        world = world_vertices(obj)
-        points = fitter.fit(world)
-        initial_penetrations += resolve_collisions(points, tree)
-        contacts = correct_intersecting_faces(obj, points, tree)
-        bake_geometry(obj, points)
-        final_points = world_vertices(obj)
-        vertex_count += len(final_points)
-        quality[obj] = (remaining_penetrations(final_points, tree), contacts)
-
+    baseline, faces, initial_penetrations, quality = fit_surface(garments, fitter, tree, garment_id)
+    bake_all(garments, baseline)
     simulation = {"requested": False, "applied": False}
     if simulate_cloth:
         simulation, quality = apply_cloth_preview(
-            body, garments, garment_id, landmarks, tree, quality,
+            body, garments, garment_id, landmarks, tree, baseline, faces, quality,
         )
 
     apply_design_material(garments, garment_id, design)
@@ -508,10 +474,9 @@ def fit_garment(body_path, garment_path, garment_id, output_path, result_path, s
     bpy.context.view_layer.objects.active = garments[0]
     bpy.ops.export_scene.gltf(filepath=str(output_path), export_format="GLB", use_selection=True)
     stats = {
-        "vertices": vertex_count,
+        "vertices": len(baseline),
         "initial_penetrations": initial_penetrations,
-        "remaining_penetrations": sum(value[0] for value in quality.values()),
-        "surface_intersections": sum(value[1] for value in quality.values()),
+        **quality,
         "cloth_simulation": simulation,
         "design": design,
         "applied_design": fitter.applied_design,

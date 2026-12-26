@@ -155,6 +155,7 @@ type FitMetrics = {
   applied_design?: GarmentDesign
   remaining_penetrations: number
   surface_intersections: number
+  self_intersections?: number
   cloth_simulation?: {
     requested: boolean
     applied: boolean
@@ -490,6 +491,9 @@ function DressingRoom() {
                   <p>{currentFit.metrics.remaining_penetrations > 0 || currentFit.metrics.surface_intersections > 0
                     ? 'Fitted — residual surface contacts remain.'
                     : 'Fitted to avatar.'}</p>
+                  {(currentFit.metrics.self_intersections ?? 0) > 0 && (
+                    <p className="text-amber-300">Fabric intersects itself. Review the fit.</p>
+                  )}
                   {currentFit.metrics.cloth_simulation?.requested && (
                     <p className={currentFit.metrics.cloth_simulation.applied ? 'text-purple-300' : 'text-amber-300'}>
                       {currentFit.metrics.cloth_simulation.applied
