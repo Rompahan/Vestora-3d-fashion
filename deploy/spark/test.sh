@@ -30,7 +30,7 @@ ready() {
   return 1
 }
 ready
-for url in app api/ready generated/example.glb; do
+for url in app api/ready api/preview/storage generated/example.glb; do
   test "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8080/$url")" = 401
 done
 du -sB1 "$volume/app" out/vestora-spark.tar.gz
@@ -38,7 +38,9 @@ docker exec spark cat /sys/fs/cgroup/cpu.max /sys/fs/cgroup/memory.max /sys/fs/c
 test "$(curl -s -u preview:wrong -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/app)" = 401
 truncate -s 200000000 "$volume/.vestora-data/quota-test"
 test "$(curl -s -u "preview:$VESTORA_PASSWORD" -X POST -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/jobs/body)" = 507
+curl -fsS -u "preview:$VESTORA_PASSWORD" http://127.0.0.1:8080/api/preview/storage | grep -q '"full":true'
 rm "$volume/.vestora-data/quota-test"
+curl -fsS -u "preview:$VESTORA_PASSWORD" http://127.0.0.1:8080/api/preview/storage | grep -q '"full":false'
 time python3 deploy/smoke_test.py --all-garments --fit-record /tmp/spark-fit.json
 docker exec spark cat /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory.events
 du -sB1 "$volume/app" "$volume/.vestora-data"

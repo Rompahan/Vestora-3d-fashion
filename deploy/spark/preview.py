@@ -5,7 +5,7 @@ import secrets
 import shutil
 from pathlib import Path
 
-from starlette.responses import PlainTextResponse
+from starlette.responses import PlainTextResponse, JSONResponse
 
 from backend.app.main import app as vestora
 from backend.app.storage import DATA_DIR
@@ -25,7 +25,8 @@ async def app(scope, receive, send):
     if not secrets.compare_digest(dict(scope["headers"]).get(b"authorization", b""), auth):
         response = PlainTextResponse("Login required", 401, headers={"WWW-Authenticate": 'Basic realm="Vestora"'})
         return await response(scope, receive, send)
-    if scope["method"] == "POST" and scope["path"] in {
+    report = scope["method"] == "GET" and scope["path"] == "/api/preview/storage"
+    if report or scope["method"] == "POST" and scope["path"] in {
         "/api/jobs/body", "/api/jobs/fit", "/api/body/generate", "/api/garment/fit"
     }:
         used = 0
@@ -34,7 +35,12 @@ async def app(scope, receive, send):
                 used += path.stat().st_size
             except FileNotFoundError:
                 continue  # Temporary fitting files may disappear during polling.
-        if used >= 200_000_000 or shutil.disk_usage(DATA_DIR).free < 120_000_000:
+        limit = 200_000_000
+        full = used >= limit or shutil.disk_usage(DATA_DIR).free < 120_000_000
+        if report:
+            return await JSONResponse({"used": used, "limit": limit, "full": full},
+                                      headers={"Cache-Control": "no-store"})(scope, receive, send)
+        if full:
             return await PlainTextResponse("Preview storage full", 507)(scope, receive, send)
 
     async def private(message):

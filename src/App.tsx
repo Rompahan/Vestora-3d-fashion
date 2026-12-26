@@ -1,4 +1,6 @@
 import React, { useState, useEffect } from 'react'
+import { useGLTF } from '@react-three/drei'
+import { StorageMeter } from './components/StorageMeter'
 import FittingStudio from './components/FittingStudio'
 import { BrowserRouter as Router, Routes, Route } from 'react-router-dom'
 import Landing from './Landing'
@@ -75,6 +77,10 @@ function DressingRoom() {
     } | null
     error: string | null
   } | null>(null)
+  const cache = React.useRef(new Map<string, NonNullable<typeof fitState>>())
+  const [lastBody, setLastBody] = useState('')
+  const [original, setOriginal] = useState(false)
+  const [expanded, setExpanded] = useState(false)
   const [fitAttempt, setFitAttempt] = useState(0)
   const [fitProgress, setFitProgress] = useState<{ key: string; status: ActiveJobStatus } | null>(null)
   const [loadedGarmentUrl, setLoadedGarmentUrl] = useState<string | null>(null)
@@ -95,7 +101,11 @@ function DressingRoom() {
     { id: 'jacket', name: 'Jacket' },
   ]
 
-  const fitKey = bodyId ? bodyId + ':' + activeGarment + ':' + simulateCloth + ':' + fitAttempt + ':' + JSON.stringify(activeDesign) : null
+  const canCompare = !!bodyId && (customTexture !== null ||
+    JSON.stringify(activeDesign) !== JSON.stringify(defaultDesign))
+  const comparing = original && canCompare
+  const fitDesign = comparing ? defaultDesign : activeDesign
+  const fitKey = bodyId ? bodyId + ':' + activeGarment + ':' + simulateCloth + ':' + JSON.stringify(fitDesign) : null
   const currentState = fitState?.key === fitKey ? fitState : null
   const currentFit = currentState?.result
   const fitError = currentState?.error
@@ -103,6 +113,8 @@ function DressingRoom() {
   const isFitting = (fitKey !== null && currentState === null) || isModelLoading
 
   const handleGarmentError = (path: string) => {
+    useGLTF.clear(path)
+    if (fitKey) cache.current.delete(fitKey)
     setFitState(previous => previous?.result?.modelUrl === path
       ? { key: previous.key, result: null, error: 'Could not load fitted garment.' }
       : previous)
@@ -110,20 +122,38 @@ function DressingRoom() {
 
   useEffect(() => {
     if (!bodyId || !fitKey) return
+    const entries = cache.current
+    const hit = entries.get(fitKey)
+    if (hit) {
+      entries.delete(fitKey)
+      entries.set(fitKey, hit)
+      setFitState(hit)
+      return
+    }
+    setFitState(null)
     const controller = new AbortController()
 
     const fit = async () => {
       try {
         const data = await runJob<FitResponse>(apiBaseUrl, 'fit', {
           body_id: bodyId, garment_id: activeGarment,
-          simulate_cloth: simulateCloth, design: activeDesign,
+          simulate_cloth: simulateCloth, design: fitDesign,
         }, status => setFitProgress({ key: fitKey, status }), controller.signal)
         if (!controller.signal.aborted) {
-          setFitState({
+          const ready = {
             key: fitKey,
             result: { modelUrl: apiBaseUrl + data.model_url, fitId: data.fit_id, bodyMeasurementsAvailable: data.tech_pack_body_available, metrics: data.fit_metrics },
             error: null,
-          })
+          }
+          entries.set(fitKey, ready)
+          if (entries.size > 8) {
+            const oldest = entries.values().next().value
+            if (oldest?.result) {
+              useGLTF.clear(oldest.result.modelUrl)
+              entries.delete(oldest.key)
+            }
+          }
+          setFitState(ready)
         }
       } catch (error) {
         if (!controller.signal.aborted) {
@@ -137,7 +167,7 @@ function DressingRoom() {
     }
     void fit()
     return () => controller.abort()
-  }, [bodyId, activeGarment, simulateCloth, fitKey, activeDesign])
+  }, [bodyId, activeGarment, simulateCloth, fitKey, fitDesign, fitAttempt])
 
   useEffect(() => {
     return () => {
@@ -155,6 +185,7 @@ function DressingRoom() {
   }, [])
 
   const updateDesign = (design: GarmentDesign) => {
+    setOriginal(false)
     if (JSON.stringify(design) === JSON.stringify(activeDesign)) return
     if (design.color !== activeDesign.color || design.pattern !== activeDesign.pattern) setCustomTexture(null)
     setDesigns(previous => ({ ...previous, [activeGarment]: design }))
@@ -183,11 +214,13 @@ function DressingRoom() {
     }
   }
 
-  const handleGenerateBody = async () => {
-    setBodyError(null)
-    const payload = Object.fromEntries(
+  const payload = Object.fromEntries(
       measurementFields.map(({ key }) => [key, Number(measurements[key])])
     ) as Measurements
+  const unchanged = lastBody === JSON.stringify(payload)
+
+  const handleGenerateBody = async () => {
+    setBodyError(null)
     const invalid = measurementFields.find(({ key, min, max }) =>
       !Number.isFinite(payload[key]) || payload[key] <= min || payload[key] >= max
     )
@@ -195,6 +228,7 @@ function DressingRoom() {
       setBodyError(invalid.label + ' must be between ' + invalid.min + ' and ' + invalid.max + ' cm')
       return
     }
+    if (unchanged) return
     setIsBodyGenerating(true)
 
     try {
@@ -203,6 +237,13 @@ function DressingRoom() {
       const fullModelUrl =
         apiBaseUrl + data.model_url
 
+      setLastBody(JSON.stringify(payload))
+      for (const item of cache.current.values()) {
+        if (item.result) useGLTF.clear(item.result.modelUrl)
+      }
+      cache.current.clear()
+      if (bodyId) useGLTF.clear(bodyModelUrl)
+      setOriginal(false)
       setBodyModelUrl(fullModelUrl)
       setBodyId(data.body_id)
       setActualMeasurements(data.actual_measurements ?? null)
@@ -236,18 +277,34 @@ function DressingRoom() {
     event.target.value = ''
   }
 
+  useEffect(() => {
+    const exit = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setExpanded(false)
+    }
+    window.addEventListener('keydown', exit)
+    return () => window.removeEventListener('keydown', exit)
+  }, [])
+
   return (
     <div className="w-screen h-dvh flex flex-col-reverse md:flex-row overflow-hidden font-['Plus_Jakarta_Sans','Inter',sans-serif] selection:bg-[#D8B4FE]/20">
-      <div className="w-full md:w-[min(24rem,42vw)] bg-[#0a0a0c] h-[48%] md:h-full shrink-0 flex flex-col border-r border-white/5 shadow-2xl z-10 text-white relative">
+      <div style={expanded ? { display: 'none' } : undefined} className="w-full md:w-[min(24rem,42vw)] bg-[#0a0a0c] h-[48%] md:h-full shrink-0 flex flex-col border-r border-white/5 shadow-2xl z-10 text-white relative">
         <div className="absolute top-0 left-0 w-full h-32 bg-[#D8B4FE]/5 blur-[60px] pointer-events-none"></div>
-        <div className="px-6 py-6 border-b border-white/5 relative z-10 flex items-center justify-between">
+        <div className="px-4 py-2 md:px-6 md:py-5 border-b border-white/5 relative z-10 flex items-center justify-between">
           <h2 className="text-xl font-bold tracking-tight flex items-center gap-2">
-            Workspace v2.0 <span className="w-1.5 h-1.5 rounded-full bg-[#D8B4FE] animate-pulse"></span>
+            Vestora <span className="w-1.5 h-1.5 rounded-full bg-[#D8B4FE] animate-pulse"></span>
           </h2>
+          <StorageMeter base={apiBaseUrl} refresh={currentFit?.fitId ?? bodyId} />
           <a href="/" className="text-xs text-gray-400 hover:text-white transition-colors">Home</a>
         </div>
+        <nav aria-label="Workspace sections" className="flex justify-around text-xs text-purple-200 md:hidden">
+          {['Avatar', 'Garments', 'Design', 'Export', 'Fabric'].map(section =>
+            <button key={section} className="py-3 px-1" onClick={() =>
+              document.getElementById('studio-' + section)?.scrollIntoView({ block: 'start' })
+            }>{section}</button>
+          )}
+        </nav>
         <div className="flex-1 overflow-y-auto custom-scrollbar px-6 py-4 space-y-8 relative z-10">
-          <div>
+          <div id="studio-Avatar">
             <h3 className="text-[11px] font-bold text-gray-500 mb-4 uppercase tracking-widest">Avatar Dimensions</h3>
             <div className="space-y-3">
               <input type="text" placeholder="Client Name" value={name} onChange={(e) => setName(e.target.value)} className="w-full bg-white/5 border border-white/10 px-4 py-3 rounded-2xl text-sm focus:outline-none focus:border-[#D8B4FE] transition-colors" />
@@ -276,7 +333,7 @@ function DressingRoom() {
               </div>
               <button
   onClick={handleGenerateBody}
-  disabled={isBodyGenerating}
+  disabled={unchanged || isBodyGenerating || isFitting || isInterpreting}
   className="
     w-full
     mt-3
@@ -295,7 +352,7 @@ function DressingRoom() {
 >
   {isBodyGenerating
     ? bodyProgress === 'queued' ? 'Waiting for Blender…' : 'Generating Body...'
-    : 'Generate Body'}
+    : unchanged ? 'Avatar up to date' : 'Generate Body'}
 </button>
 
 {bodyError && (
@@ -319,20 +376,21 @@ function DressingRoom() {
             </div>
           </div>
 
-          <div>
+          <div id="studio-Garments">
             <h3 className="text-[11px] font-bold text-gray-500 mb-4 uppercase tracking-widest">Garment Library</h3>
             <div className="flex flex-col gap-2">
               {catalog.map((item) => (
                 <button
                   key={item.id}
                   onClick={() => {
+                    setOriginal(false)
                     setActiveGarment(item.id)
                     setDesignResult(null)
                     setDesignError(null)
                     const nextDesign = designs[item.id]
                     if (nextDesign && (nextDesign.color || nextDesign.pattern !== 'original')) setCustomTexture(null)
                   }}
-                  disabled={isFitting || isInterpreting}
+                  disabled={isFitting || isInterpreting || isBodyGenerating}
                   className={`text-left px-5 py-4 rounded-2xl transition-all cursor-pointer font-medium text-sm flex items-center justify-between ${activeGarment === item.id ? 'bg-[#D8B4FE] text-[#1a1a1a] shadow-lg shadow-[#D8B4FE]/10' : 'bg-white/5 text-white hover:bg-white/10'}`}
                 >
                   <span>{item.name}</span>
@@ -343,8 +401,8 @@ function DressingRoom() {
                 <input
                   type="checkbox"
                   checked={simulateCloth}
-                  disabled={isFitting || isInterpreting}
-                  onChange={event => setSimulateCloth(event.target.checked)}
+                  disabled={isFitting || isInterpreting || isBodyGenerating}
+                  onChange={event => { setOriginal(false); setSimulateCloth(event.target.checked) }}
                   className="accent-[#D8B4FE]"
                 />
                 <span>Fabric drape (preview)</span>
@@ -383,26 +441,25 @@ function DressingRoom() {
             </div>
           </div>
 
-          <AIDesign design={activeDesign} provider={designProvider} prompt={designPrompt}
+          <div id="studio-Design"><AIDesign design={activeDesign} provider={designProvider} prompt={designPrompt}
             onPromptChange={setDesignPrompt} onApply={applyDesign}
             onReset={() => { updateDesign(defaultDesign); setDesignResult(null); setDesignError(null) }}
             disabled={isInterpreting || isFitting} interpreting={isInterpreting}
-            result={designResult} error={designError} />
+            result={designResult} error={designError} /></div>
           {currentFit?.metrics.applied_design && !isModelLoading && (
             <div className="text-xs text-amber-300 space-y-1" role="status">
-              {Math.abs(currentFit.metrics.applied_design.length_delta_cm - activeDesign.length_delta_cm) > 0.05 &&
+              {Math.abs(currentFit.metrics.applied_design.length_delta_cm - fitDesign.length_delta_cm) > 0.05 &&
                 <p>Hem limited to {currentFit.metrics.applied_design.length_delta_cm} cm for this avatar.</p>}
-              {Math.abs(currentFit.metrics.applied_design.sleeve_delta_cm - activeDesign.sleeve_delta_cm) > 0.05 &&
+              {Math.abs(currentFit.metrics.applied_design.sleeve_delta_cm - fitDesign.sleeve_delta_cm) > 0.05 &&
                 <p>Sleeve change limited to {currentFit.metrics.applied_design.sleeve_delta_cm} cm for this garment.</p>}
             </div>
           )}
 
-          <TechPack apiBaseUrl={apiBaseUrl} fitId={currentFit?.fitId ?? null} garmentName={activeGarment}
-            disabled={isFitting || isInterpreting || isBodyGenerating} customTexture={customTexture}
-            bodyMeasurementsAvailable={currentFit?.bodyMeasurementsAvailable ?? false} />
+          <div id="studio-Export"><TechPack apiBaseUrl={apiBaseUrl} fitId={currentFit?.fitId ?? null} garmentName={activeGarment}
+            disabled={isFitting || isInterpreting || isBodyGenerating} customTexture={comparing ? null : customTexture}
+            bodyMeasurementsAvailable={currentFit?.bodyMeasurementsAvailable ?? false} /></div>
 
-          {/* Fabric texture preview */}
-          <div className="bg-white/5 border border-white/10 p-5 rounded-2xl space-y-4">
+          <div id="studio-Fabric" className="bg-white/5 border border-white/10 p-5 rounded-2xl space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-[11px] font-bold text-[#D8B4FE] uppercase tracking-widest flex items-center gap-2">
                 <svg className="w-3.5 h-3.5 text-[#D8B4FE]" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -446,10 +503,16 @@ function DressingRoom() {
       </div>
 
       <FittingStudio
+        expanded={expanded}
+        onExpand={() => setExpanded(value => !value)}
+        compare={canCompare && !isFitting && !isBodyGenerating && !isInterpreting ? () => setOriginal(value => !value) : undefined}
+        original={comparing}
+        stage={isBodyGenerating ? (bodyProgress === 'queued' ? 'Queued' : 'Generating avatar')
+          : isFitting ? (isModelLoading ? 'Loading 3D model' : fitProgress?.status === 'running' ? 'Fitting garment' : 'Queued') : null}
         modelPath={bodyModelUrl}
         garmentPath={currentFit?.modelUrl ?? null}
         kind={activeGarment}
-        customTexture={customTexture}
+        customTexture={comparing ? null : customTexture}
         onGarmentReady={setLoadedGarmentUrl}
         onGarmentError={handleGarmentError}
       />

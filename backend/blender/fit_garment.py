@@ -472,6 +472,12 @@ def fit_garment(body_path, garment_path, garment_id, output_path, result_path, s
             body, garments, garment_id, landmarks, tree, baseline, faces, quality,
         )
 
+    # The bundled knit materials and design overlays use only the first UV set.
+    if garment_id in {"shirt", "hoodie"}:
+        for obj in garments:
+            layers = obj.data.uv_layers
+            while len(layers) > 1:
+                layers.remove(layers[-1])
     apply_design_material(garments, garment_id, design)
     bpy.ops.object.select_all(action="DESELECT")
     for obj in garments:

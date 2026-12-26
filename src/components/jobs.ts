@@ -36,6 +36,7 @@ export async function runJob<T>(apiBaseUrl: string, kind: 'body' | 'fit', payloa
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload), signal,
   })
+  if (response.status === 507) throw new Error('Storage full. Ask the owner to archive old fittings.')
   const submitted = await response.json()
   if (!response.ok) throw new Error(errorMessage(submitted.detail, 'Could not submit Blender job'))
   while (true) {
