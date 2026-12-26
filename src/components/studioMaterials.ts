@@ -70,5 +70,54 @@ export function fabric(source: THREE.Material, kind: string, relief: THREE.Textu
     material.normalMap = relief
     material.normalScale.setScalar(fleece ? 0.36 : 0.24)
   }
+  // Follow the panel boundaries and UV splits authored into the fitted mesh.
+  material.onBeforeCompile = shader => {
+    shader.uniforms.stitchPitch = { value: fleece ? 0.006 : 0.004 }
+    shader.vertexShader = 'attribute float _trim; varying float binding; varying vec3 panel;\n' +
+      shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n binding = _trim; panel = position;')
+    shader.fragmentShader = 'varying float binding; varying vec3 panel; uniform float stitchPitch;\n' +
+      shader.fragmentShader.replace('#include <color_fragment>', `
+        #include <color_fragment>
+        float edge = smoothstep(.55, .95, binding);
+        float piping = smoothstep(.42, .64, binding) * (1. - smoothstep(.64, .85, binding));
+        // Fade fine stitching below pixel resolution.
+        float phase = dot(panel, vec3(1., .92, .77)) / stitchPitch;
+        float thread = smoothstep(.2, .6, cos(phase * 6.2831853));
+        float detail = 1. - smoothstep(.18, .50, fwidth(phase));
+        diffuseColor.rgb *= 1. - .18 * edge + (.10 + .36 * thread * detail) * piping;
+      `)
+  }
   return material
+}
+
+// Millimetres of geometric clearance, not a pressure or sizing prediction.
+export function gapBands(kind: string) {
+  return kind === 'shirt' ? [6, 15, 35] : kind === 'hoodie' ? [8, 22, 48] : [10, 25, 55]
+}
+
+export function clearanceMaterial(kind: string) {
+  return new THREE.ShaderMaterial({
+    side: THREE.DoubleSide,
+    uniforms: { bands: { value: new THREE.Vector3(...gapBands(kind)) } },
+    vertexShader: `
+      attribute float _gap_mm;
+      varying float gap;
+      varying vec3 n;
+      void main() {
+        gap = _gap_mm;
+        n = normalMatrix * normal;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
+      }`,
+    fragmentShader: `
+      uniform vec3 bands;
+      varying float gap;
+      varying vec3 n;
+      void main() {
+        vec3 tint = gap < bands.x ? vec3(.95,.035,.04)
+          : gap < bands.y ? vec3(1.,.35,.015)
+          : gap < bands.z ? vec3(.01,.58,.23) : vec3(.026,.23,.95);
+        gl_FragColor = vec4(tint * (.58 + .42 * abs(normalize(n).z)), 1.);
+        #include <colorspace_fragment>
+      }`,
+  })
 }

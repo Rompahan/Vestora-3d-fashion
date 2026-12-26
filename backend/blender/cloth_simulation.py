@@ -115,6 +115,12 @@ def pin_anchors(proxy, landmarks, garment_id):
         elif not weights[group].any():
             top = np.percentile(points[group, 2], 94)
             weights[group[points[group, 2] >= top]] = 1
+    # A graded support band below the shoulder avoids a hard hinge between
+    # fixed collar vertices and the first free row of cloth.
+    support = np.abs(points[:, 0]) <= shoulder_width + 0.045
+    for depth, weight in ((0.075, 0.25), (0.055, 0.60)):
+        band = support & (weights == 0) & (points[:, 2] >= shoulder_height - depth)
+        pins.add(np.flatnonzero(band).tolist(), weight, "REPLACE")
     pins.add(np.flatnonzero(weights).tolist(), 1.0, "REPLACE")
     return pins
 

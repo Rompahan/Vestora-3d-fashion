@@ -9,7 +9,7 @@ import TechPack from './components/TechPack'
 import { runJob, type ActiveJobStatus } from './components/jobs'
 import { defaultDesign, type GarmentDesign, type DesignResult } from './components/designTypes'
 
-const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000').trim().replace(/\/+$/, '')
+const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL ?? (import.meta.env.DEV ? 'http://127.0.0.1:8000' : '')).trim().replace(/\/+$/, '')
 
 const measurementFields = [
   { key: 'height', label: 'Height', initial: '175', min: 100, max: 250 },

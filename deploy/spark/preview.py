@@ -1,5 +1,7 @@
 """Password-protected single-user preview, including all static files."""
+import asyncio
 import base64
+import logging
 import os
 import secrets
 import shutil
@@ -9,6 +11,7 @@ from starlette.responses import PlainTextResponse, JSONResponse
 
 from backend.app.main import app as vestora
 from backend.app.storage import DATA_DIR
+from check_site import check_site
 
 password = os.environ.pop("VESTORA_PASSWORD", "")
 if not password:
@@ -19,7 +22,29 @@ auth = b"Basic " + base64.b64encode(("preview:" + password).encode())
 del password
 
 
+async def probe():
+    # Yield until Uvicorn starts accepting requests after lifespan startup.
+    url = "http://127.0.0.1:" + os.environ.get("PORT", "8000")
+    for attempt in range(5):
+        await asyncio.sleep(1)
+        try:
+            await asyncio.to_thread(check_site, url, auth)
+            return
+        except OSError:
+            if attempt == 4:
+                logging.exception("Spark release check unavailable")
+        except Exception:
+            logging.exception("Spark release check failed")
+            return
+
+
 async def app(scope, receive, send):
+    if scope["type"] == "lifespan":
+        task = asyncio.create_task(probe())
+        try:
+            return await vestora(scope, receive, send)
+        finally:
+            task.cancel()
     if scope["type"] != "http":
         return await vestora(scope, receive, send)
     if not secrets.compare_digest(dict(scope["headers"]).get(b"authorization", b""), auth):
@@ -36,7 +61,8 @@ async def app(scope, receive, send):
             except FileNotFoundError:
                 continue  # Temporary fitting files may disappear during polling.
         limit = 200_000_000
-        full = used >= limit or shutil.disk_usage(DATA_DIR).free < 120_000_000
+        # Leave room for two concurrent preview jobs and their records.
+        full = used + 16_000_000 > limit or shutil.disk_usage(DATA_DIR).free < 120_000_000
         if report:
             return await JSONResponse({"used": used, "limit": limit, "full": full},
                                       headers={"Cache-Control": "no-store"})(scope, receive, send)

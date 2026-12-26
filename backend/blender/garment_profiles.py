@@ -38,7 +38,7 @@ GARMENT_PROFILES = {
         "blend_z": (1.070, 1.190),
         "hem_offset": 0.015,
         "ease": 0.032,
-        "sleeve_ease": 0.048,
+        "sleeve_ease": 0.034,
         "sleeve_fraction": 0.96,
     },
     "jacket": {
@@ -63,7 +63,7 @@ GARMENT_PROFILES = {
         "low_cuff_blend": True,
         "hem_offset": -0.015,
         "ease": 0.028,
-        "sleeve_ease": 0.040,
+        "sleeve_ease": 0.027,
         "sleeve_fraction": 0.95,
     },
 }
