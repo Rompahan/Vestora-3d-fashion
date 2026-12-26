@@ -12,6 +12,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Path as ApiPath, Request
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -123,11 +124,22 @@ app.add_middleware(
 # GENERATED FILES
 # ==================================================
 
+# Compress full GLB transfers only. Byte ranges refer to the uncompressed file.
+generated_files = StaticFiles(directory=str(GENERATED_DIR))
+compressed_files = GZipMiddleware(generated_files, minimum_size=4096, compresslevel=2)
+
+
+async def serve_generated(scope, receive, send):
+    headers = dict(scope["headers"])
+    accepts = headers.get(b"accept-encoding", b"").lower().split(b",")
+    gzip_ok = any(item.strip() == b"gzip" for item in accepts)
+    handler = compressed_files if gzip_ok and b"range" not in headers else generated_files
+    await handler(scope, receive, send)
+
+
 app.mount(
     "/generated",
-    StaticFiles(
-        directory=str(GENERATED_DIR)
-    ),
+    serve_generated,
     name="generated",
 )
 
@@ -757,6 +769,12 @@ def readiness():
 @app.post("/api/jobs/body", status_code=202)
 def submit_body(measurements: BodyMeasurements):
     return job_queue.submit("body", measurements.model_dump())
+
+
+@app.get("/api/preview/storage")
+def preview_storage():
+    # The authenticated Spark wrapper supplies the quota on that deployment.
+    return None
 
 
 @app.post("/api/jobs/fit", status_code=202)

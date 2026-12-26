@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+import gzip
 import io
 import json
 import os
@@ -46,6 +47,11 @@ class Client:
 def check_pack(client, fit):
     glb = client.call(fit["model_url"])
     assert glb[:4] == b"glTF", "Invalid fitted model"
+    compressed = client.call(fit["model_url"], headers={"Accept-Encoding": "gzip"})
+    assert gzip.decompress(compressed) == glb
+    assert len(compressed) < len(glb)
+    partial = client.call(fit["model_url"], headers={"Range": "bytes=0-3", "Accept-Encoding": "gzip"})
+    assert partial == b"glTF"
     archive = client.call("/api/tech-pack/export", {"fit_id": fit["fit_id"], "format": "zip"})
     with zipfile.ZipFile(io.BytesIO(archive)) as package:
         assert package.testzip() is None

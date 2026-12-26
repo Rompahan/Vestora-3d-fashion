@@ -178,7 +178,27 @@ function Model({ modelPath, garmentPath, customTexture, kind, onGarmentReady, on
   )
 }
 
-export default function FittingStudio(props: StudioProps) {
+function Progress({ label }: { label: string }) {
+  const [seconds, setSeconds] = useState(0)
+  useEffect(() => {
+    const timer = window.setInterval(() => setSeconds(s => s + 1), 1000)
+    return () => window.clearInterval(timer)
+  }, [])
+  return <div className="absolute top-16 left-3 text-xs text-white bg-zinc-900/90 rounded-xl px-3 py-2 pointer-events-none">
+    <span role="status">{label}</span> · {seconds}s
+    <progress aria-label={label} className="block w-full h-1 mt-1 accent-purple-300" />
+  </div>
+}
+
+type Tools = {
+  expanded: boolean
+  onExpand: () => void
+  compare?: () => void
+  original: boolean
+  stage: string | null
+}
+
+export default function FittingStudio({ expanded, onExpand, compare, original, stage, ...props }: StudioProps & Tools) {
   const loading = useProgress(state => state.active)
   const [tone, setTone] = useState(tones.Amber)
   const [pose, setPose] = useState<Pose>({ view: 'Front' })
@@ -198,9 +218,17 @@ export default function FittingStudio(props: StudioProps) {
           <Model {...props} tone={tone} pose={pose} />
         </Suspense>
       </Canvas>
-      {loading && <span role="status" className="pointer-events-none absolute left-4 top-5 text-xs text-zinc-700">Loading model…</span>}
+      <div className="absolute top-4 left-3 flex gap-1 text-xs font-semibold text-zinc-900">
+        <button className="cursor-pointer bg-white/90 rounded-full p-3" onClick={onExpand}>
+          {expanded ? 'Exit full screen' : 'Full screen'}
+        </button>
+        {compare && <button className="cursor-pointer bg-white/90 rounded-full p-3" onClick={compare}>
+          {original ? 'Show after' : 'Show before'}
+        </button>}
+      </div>
+      {(stage || loading) && <Progress label={stage ?? 'Loading model'} />}
       <div role="group" aria-label="Avatar tone"
-        className="absolute top-4 right-4 flex gap-2 rounded-full bg-white/80 p-2 shadow-sm">
+        className="absolute top-4 right-2 flex gap-1 md:gap-2 rounded-full bg-white/80 p-2 shadow-sm">
         {Object.entries(tones).map(([label, value]) => (
           <button key={label} type="button" aria-label={label} title={label} aria-pressed={tone === value}
             className="size-6 cursor-pointer rounded-full aria-pressed:ring-1 ring-offset-2 ring-black"
