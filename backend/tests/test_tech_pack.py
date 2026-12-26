@@ -14,6 +14,7 @@ from fastapi import HTTPException
 from PIL import Image
 
 from backend.app import fit_records, main
+from backend.tests.test_garment_fitting import glb_document
 from backend.app.ai_design import GarmentDesign
 from backend.app.tech_pack import TechPackRequest, uploaded_reference
 
@@ -51,6 +52,17 @@ class TechPackTests(unittest.TestCase):
                         self.assertEqual(fit["fit_metrics"]["remaining_penetrations"], 0)
                         self.assertEqual(fit["fit_metrics"]["surface_intersections"], 0)
                         self.assertEqual(fit["fit_metrics"]["self_intersections"], 0)
+                        if design.pattern in ("denim", "camouflage"):
+                            doc = glb_document(generated / f"garment_{fit['fit_id']}.glb")
+                            scales = [
+                                texture.get("extensions", {}).get("KHR_texture_transform", {}).get("scale")
+                                for material in doc["materials"]
+                                if (texture := material.get("pbrMetallicRoughness", {}).get("baseColorTexture"))
+                            ]
+                            if design.pattern == "denim":
+                                self.assertIn([12, 12], scales)
+                            else:
+                                self.assertNotIn([12, 12], scales)
                         if garment_id == "jacket":
                             self.assertTrue(fit["fit_metrics"]["cloth_simulation"]["applied"])
                         pdf = main.export_fitted_tech_pack(TechPackRequest(fit_id=fit["fit_id"], format="pdf"))
