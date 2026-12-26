@@ -1,0 +1,220 @@
+import React, { Suspense, useState, useEffect } from 'react'
+import { Canvas, useThree } from '@react-three/fiber'
+import { useProgress, OrbitControls, useGLTF } from '@react-three/drei'
+import * as THREE from 'three'
+import { fabric, mannequin, weave } from './studioMaterials'
+
+function FittedGarmentModel({ modelPath, kind, customTexture, onReady }: {
+  kind: string
+  modelPath: string
+  customTexture: string | null
+  onReady: (path: string) => void
+}) {
+  const { scene } = useGLTF(modelPath)
+  const invalidate = useThree(state => state.invalidate)
+  const relief = React.useMemo(() => kind === 'jacket' ? null : weave(kind === 'hoodie'), [kind])
+  useEffect(() => () => relief?.dispose(), [relief])
+  const garment = React.useMemo(() => {
+    const clone = scene.clone(true)
+    clone.traverse(object => {
+      if (object instanceof THREE.Mesh) {
+        object.castShadow = object.receiveShadow = true
+        const finish = (source: THREE.Material) => fabric(source, kind, relief)
+        object.material = Array.isArray(object.material)
+          ? object.material.map(finish)
+          : finish(object.material)
+      }
+    })
+    return clone
+  }, [scene, kind, relief])
+
+  useEffect(() => {
+    return () => {
+      garment.traverse(object => {
+        if (!(object instanceof THREE.Mesh)) return
+        const materials = Array.isArray(object.material) ? object.material : [object.material]
+        materials.forEach(material => material.dispose())
+      })
+    }
+  }, [garment])
+
+  useEffect(() => {
+    if (!customTexture) return
+    let cancelled = false
+    const restored: Array<{ material: THREE.MeshStandardMaterial, map: THREE.Texture | null }> = []
+    const texture = new THREE.TextureLoader().load(customTexture, loaded => {
+      if (cancelled) return
+      loaded.colorSpace = THREE.SRGBColorSpace
+      loaded.flipY = false
+      loaded.anisotropy = 4
+      invalidate()
+      garment.traverse(object => {
+        if (!(object instanceof THREE.Mesh)) return
+        const materials = Array.isArray(object.material) ? object.material : [object.material]
+        materials.forEach(material => {
+          if (!(material instanceof THREE.MeshStandardMaterial)) return
+          restored.push({ material, map: material.map })
+          material.map = loaded
+          material.needsUpdate = true
+        })
+      })
+    })
+    return () => {
+      cancelled = true
+      restored.forEach(({ material, map }) => {
+        material.map = map
+        material.needsUpdate = true
+      })
+      texture.dispose()
+      invalidate()
+    }
+  }, [garment, customTexture, invalidate])
+
+  useEffect(() => {
+    onReady(modelPath)
+  }, [modelPath, onReady])
+
+  return <primitive object={garment} />
+}
+
+class GarmentLoadBoundary extends React.Component<{
+  children: React.ReactNode
+  onError: () => void
+}, { failed: boolean }> {
+  state = { failed: false }
+
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+
+  componentDidCatch() {
+    this.props.onError()
+  }
+
+  render() {
+    return this.state.failed ? null : this.props.children
+  }
+}
+
+type StudioProps = {
+  modelPath: string
+  garmentPath: string | null
+  kind: string
+  customTexture: string | null
+  onGarmentReady: (path: string) => void
+  onGarmentError: (path: string) => void
+}
+
+const views = ['Front', 'Side', 'Back', 'Detail'] as const
+type View = typeof views[number]
+const tones = { Sand: '#e6b89a', Amber: '#bb805f', Umber: '#764837' }
+
+type Pose = { view: View }
+
+function CameraRig({ pose, height, width }: { pose: Pose, height: number, width: number }) {
+  const controls = React.useRef<React.ComponentRef<typeof OrbitControls>>(null)
+  const { camera, size, invalidate } = useThree()
+  React.useLayoutEffect(() => {
+    if (!controls.current || !(camera instanceof THREE.PerspectiveCamera)) return
+    const { view } = pose
+    const detail = view === 'Detail'
+    const aspect = size.width / size.height
+    const frame = detail ? Math.max(0.49, 0.38 / aspect) * height
+      : Math.max(height * (size.height < 550 ? 1.46 : 1.24), width * 1.14 / aspect)
+    const distance = frame / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)))
+    const y = detail ? height * 0.177 : 0
+    controls.current.target.set(0, y, 0)
+    camera.position.set(view === 'Side' ? distance : 0, y + height * 0.06,
+      view === 'Side' ? 0 : view === 'Back' ? -distance : distance)
+    controls.current.update()
+    invalidate()
+  }, [pose, camera, size, height, width, invalidate])
+  return <OrbitControls ref={controls} makeDefault enablePan={false}
+    minDistance={height * 0.48} maxDistance={height * 9}
+    minPolarAngle={0.42} maxPolarAngle={Math.PI * 0.62} />
+}
+
+function Model({ modelPath, garmentPath, customTexture, kind, onGarmentReady, onGarmentError,
+  tone, pose }: StudioProps & { tone: string, pose: Pose }) {
+  const { scene } = useGLTF(modelPath)
+  const { offset, height, width } = React.useMemo(() => {
+    const box = new THREE.Box3().setFromObject(scene, true)
+    const size = box.getSize(new THREE.Vector3())
+    return { offset: box.getCenter(new THREE.Vector3()).negate(), height: size.y, width: size.x }
+  }, [scene])
+  const skin = React.useMemo(() => mannequin(tone, height), [tone, height])
+  useEffect(() => () => skin.dispose(), [skin])
+  const body = React.useMemo(() => {
+    const clone = scene.clone(true)
+    clone.traverse(object => {
+      if (object instanceof THREE.Mesh) {
+        object.material = skin
+        object.castShadow = object.receiveShadow = true
+      }
+    })
+    return clone
+  }, [scene, skin])
+
+  return (
+    <>
+      <CameraRig pose={pose} height={height} width={width} />
+      {/* A single translation keeps both GLBs registered in world metres. */}
+      <group position={offset}>
+        <primitive object={body} />
+        {garmentPath && (
+          <GarmentLoadBoundary key={garmentPath} onError={() => onGarmentError(garmentPath)}>
+            <Suspense fallback={null}>
+              <FittedGarmentModel modelPath={garmentPath} kind={kind}
+                customTexture={customTexture} onReady={onGarmentReady} />
+            </Suspense>
+          </GarmentLoadBoundary>
+        )}
+      </group>
+      <mesh receiveShadow position={[0, -height / 2, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+        <planeGeometry args={[12, 12]} />
+        <shadowMaterial transparent opacity={0.145} />
+      </mesh>
+    </>
+  )
+}
+
+export default function FittingStudio(props: StudioProps) {
+  const loading = useProgress(state => state.active)
+  const [tone, setTone] = useState(tones.Amber)
+  const [pose, setPose] = useState<Pose>({ view: 'Front' })
+  return (
+    <section aria-label="3D fitting studio" className="relative min-h-0 min-w-0 flex-1"
+      style={{ background: 'radial-gradient(ellipse at 48% 39%, #eeeae6, #ccc9ca 62%, #a9a7ae)' }}>
+      <Canvas camera={{ fov: 31, near: 0.03, far: 40 }} dpr={[1, 1.75]}
+        frameloop="demand" shadows="percentage" gl={{ antialias: true }}>
+        <hemisphereLight args={['#fff6ee', '#ccd5ec', 1.5]} />
+        <directionalLight castShadow position={[-3, 5, 4]} intensity={2.15} color="#fff4e9"
+          shadow-mapSize={[1024, 1024]} shadow-radius={5} shadow-normalBias={0.004}
+          shadow-bias={-0.00015} shadow-camera-left={-1.45} shadow-camera-right={1.45}
+          shadow-camera-top={1.45} shadow-camera-bottom={-1.45} shadow-camera-far={12} />
+        <directionalLight position={[4, 1, 2]} color="#e2eeff" intensity={0.72} />
+        <directionalLight position={[2, 3, -4]} color="#fff9f2" intensity={2.3} />
+        <Suspense fallback={null}>
+          <Model {...props} tone={tone} pose={pose} />
+        </Suspense>
+      </Canvas>
+      {loading && <span role="status" className="pointer-events-none absolute left-4 top-5 text-xs text-zinc-700">Loading model…</span>}
+      <div role="group" aria-label="Avatar tone"
+        className="absolute top-4 right-4 flex gap-2 rounded-full bg-white/80 p-2 shadow-sm">
+        {Object.entries(tones).map(([label, value]) => (
+          <button key={label} type="button" aria-label={label} title={label} aria-pressed={tone === value}
+            className="size-6 cursor-pointer rounded-full aria-pressed:ring-1 ring-offset-2 ring-black"
+            style={{ background: value }} onClick={() => setTone(value)} />
+        ))}
+      </div>
+      <div role="group" aria-label="Camera view"
+        className="absolute bottom-4 left-1/2 -translate-x-1/2 flex rounded-full p-1 bg-white/85 shadow-md">
+        {views.map(view => (
+          <button key={view} type="button" aria-pressed={pose.view === view}
+            className="cursor-pointer rounded-full px-3 py-2 text-xs font-semibold text-zinc-700 aria-pressed:bg-zinc-900 aria-pressed:text-white"
+            onClick={() => setPose({ view })}>{view}</button>
+        ))}
+      </div>
+    </section>
+  )
+}

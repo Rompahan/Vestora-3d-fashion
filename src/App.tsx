@@ -1,8 +1,6 @@
-import React, { Suspense, useState, useEffect } from 'react'
-import { Canvas } from '@react-three/fiber'
-import { OrbitControls, useGLTF } from '@react-three/drei'
+import React, { useState, useEffect } from 'react'
+import FittingStudio from './components/FittingStudio'
 import { BrowserRouter as Router, Routes, Route } from 'react-router-dom'
-import * as THREE from 'three'
 import Landing from './Landing'
 import AIDesign from './components/AIDesign'
 import TechPack from './components/TechPack'
@@ -10,127 +8,6 @@ import { runJob, type ActiveJobStatus } from './components/jobs'
 import { defaultDesign, type GarmentDesign, type DesignResult } from './components/designTypes'
 
 const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000').trim().replace(/\/+$/, '')
-
-function FittedGarmentModel({ modelPath, customTexture, onReady }: {
-  modelPath: string
-  customTexture: string | null
-  onReady: (path: string) => void
-}) {
-  const { scene } = useGLTF(modelPath)
-  const garment = React.useMemo(() => {
-    const clone = scene.clone(true)
-    clone.traverse(object => {
-      if (object instanceof THREE.Mesh) {
-        object.material = Array.isArray(object.material)
-          ? object.material.map(material => material.clone())
-          : object.material.clone()
-      }
-    })
-    return clone
-  }, [scene])
-
-  useEffect(() => {
-    return () => {
-      garment.traverse(object => {
-        if (!(object instanceof THREE.Mesh)) return
-        const materials = Array.isArray(object.material) ? object.material : [object.material]
-        materials.forEach(material => material.dispose())
-      })
-    }
-  }, [garment])
-
-  useEffect(() => {
-    if (!customTexture) return
-    let cancelled = false
-    const restored: Array<{ material: THREE.MeshStandardMaterial, map: THREE.Texture | null }> = []
-    const texture = new THREE.TextureLoader().load(customTexture, loaded => {
-      if (cancelled) return
-      loaded.colorSpace = THREE.SRGBColorSpace
-      loaded.flipY = false
-      garment.traverse(object => {
-        if (!(object instanceof THREE.Mesh)) return
-        const materials = Array.isArray(object.material) ? object.material : [object.material]
-        materials.forEach(material => {
-          if (!(material instanceof THREE.MeshStandardMaterial)) return
-          restored.push({ material, map: material.map })
-          material.map = loaded
-          material.needsUpdate = true
-        })
-      })
-    })
-    return () => {
-      cancelled = true
-      restored.forEach(({ material, map }) => {
-        material.map = map
-        material.needsUpdate = true
-      })
-      texture.dispose()
-    }
-  }, [garment, customTexture])
-
-  useEffect(() => {
-    onReady(modelPath)
-  }, [modelPath, onReady])
-
-  return <primitive object={garment} />
-}
-
-class GarmentLoadBoundary extends React.Component<{
-  children: React.ReactNode
-  onError: () => void
-}, { failed: boolean }> {
-  state = { failed: false }
-
-  static getDerivedStateFromError() {
-    return { failed: true }
-  }
-
-  componentDidCatch() {
-    this.props.onError()
-  }
-
-  render() {
-    return this.state.failed ? null : this.props.children
-  }
-}
-
-function GeneratedBodyModel({ modelPath, garmentPath, customTexture, onGarmentReady, onGarmentError }: {
-  modelPath: string
-  garmentPath: string | null
-  customTexture: string | null
-  onGarmentReady: (path: string) => void
-  onGarmentError: (path: string) => void
-}) {
-  const { scene } = useGLTF(modelPath)
-  const body = React.useMemo(() => scene.clone(true), [scene])
-  const centerOffset = React.useMemo(() => {
-    return new THREE.Box3().setFromObject(body).getCenter(new THREE.Vector3()).negate()
-  }, [body])
-
-  // Both assets were exported in the same coordinates. Apply one shared
-  // translation, preserving garment scale and position relative to the body.
-  return (
-    <group position={centerOffset}>
-      <primitive object={body} />
-      {garmentPath && (
-        <GarmentLoadBoundary key={garmentPath} onError={() => onGarmentError(garmentPath)}>
-          <Suspense fallback={null}>
-            <FittedGarmentModel modelPath={garmentPath} customTexture={customTexture} onReady={onGarmentReady} />
-          </Suspense>
-        </GarmentLoadBoundary>
-      )}
-    </group>
-  )
-}
-
-function Loader() {
-  return (
-    <mesh>
-      <boxGeometry args={[0.5, 0.5, 0.5]} />
-      <meshStandardMaterial color="#666666" wireframe />
-    </mesh>
-  )
-}
 
 const measurementFields = [
   { key: 'height', label: 'Height', initial: '175', min: 100, max: 250 },
@@ -360,8 +237,8 @@ function DressingRoom() {
   }
 
   return (
-    <div className="w-screen h-screen flex overflow-hidden font-['Plus_Jakarta_Sans','Inter',sans-serif] selection:bg-[#D8B4FE]/20">
-      <div className="w-96 bg-[#0a0a0c] h-full flex flex-col border-r border-white/5 shadow-2xl z-10 text-white relative">
+    <div className="w-screen h-dvh flex flex-col-reverse md:flex-row overflow-hidden font-['Plus_Jakarta_Sans','Inter',sans-serif] selection:bg-[#D8B4FE]/20">
+      <div className="w-full md:w-[min(24rem,42vw)] bg-[#0a0a0c] h-[48%] md:h-full shrink-0 flex flex-col border-r border-white/5 shadow-2xl z-10 text-white relative">
         <div className="absolute top-0 left-0 w-full h-32 bg-[#D8B4FE]/5 blur-[60px] pointer-events-none"></div>
         <div className="px-6 py-6 border-b border-white/5 relative z-10 flex items-center justify-between">
           <h2 className="text-xl font-bold tracking-tight flex items-center gap-2">
@@ -568,33 +445,14 @@ function DressingRoom() {
         </div>
       </div>
 
-      <div className="flex-1 relative bg-[#1c1c1c]">
-        <Canvas
-  camera={{
-    position: [0, 0.05, 3.2],
-    fov: 35
-  }}
->
-          <ambientLight intensity={0.7} />
-          <directionalLight position={[5, 5, 5]} intensity={1.5} />
-          <Suspense fallback={<Loader />}>
-            <GeneratedBodyModel
-              modelPath={bodyModelUrl}
-              garmentPath={currentFit?.modelUrl ?? null}
-              customTexture={customTexture}
-              onGarmentReady={setLoadedGarmentUrl}
-              onGarmentError={handleGarmentError}
-            />
-          </Suspense>
-          <OrbitControls
-  makeDefault
-  target={[0, 0, 0]}
-  enablePan={false}
-  minDistance={1.8}
-  maxDistance={6}
-/>
-        </Canvas>
-      </div>
+      <FittingStudio
+        modelPath={bodyModelUrl}
+        garmentPath={currentFit?.modelUrl ?? null}
+        kind={activeGarment}
+        customTexture={customTexture}
+        onGarmentReady={setLoadedGarmentUrl}
+        onGarmentError={handleGarmentError}
+      />
     </div>
   )
 }

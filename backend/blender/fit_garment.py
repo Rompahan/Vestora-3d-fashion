@@ -364,6 +364,11 @@ def prepare_shirt(garments):
         for _ in range(8):
             bmesh.ops.smooth_vert(mesh, verts=list(mesh.verts), factor=0.55,
                                   use_axis_x=True, use_axis_y=True, use_axis_z=True)
+        # The bundled shirt has small open stitch loops at the sleeve joins.
+        # Preserve the much larger neckline, cuffs and hem.
+        edges = [edge for edge in mesh.edges if edge.is_boundary]
+        patches = bmesh.ops.holes_fill(mesh, edges=edges, sides=12)["faces"]
+        bmesh.ops.triangulate(mesh, faces=patches)
         mesh.to_mesh(shirt.data)
     finally:
         mesh.free()
