@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+python3 -m unittest backend.tests.test_cleanup
 mkdir -p out
 docker run --rm --user root -v "$PWD/deploy:/app/deploy:ro" -v "$PWD/out:/out" vestora-build bash /app/deploy/spark/pack.sh
 # Separate 2 GB filesystem for the deployed tree, temporary files and data.
@@ -41,6 +42,7 @@ test "$(curl -s -u "preview:$VESTORA_PASSWORD" -X POST -o /dev/null -w '%{http_c
 curl -fsS -u "preview:$VESTORA_PASSWORD" http://127.0.0.1:8080/api/preview/storage | grep -q '"full":true'
 rm "$volume/.vestora-data/quota-test"
 curl -fsS -u "preview:$VESTORA_PASSWORD" http://127.0.0.1:8080/api/preview/storage | grep -q '"full":false'
+python3 deploy/spark/check_site.py http://127.0.0.1:8080
 time python3 deploy/smoke_test.py --all-garments --fit-record /tmp/spark-fit.json
 docker exec spark cat /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory.events
 du -sB1 "$volume/app" "$volume/.vestora-data"

@@ -6,7 +6,7 @@ mkdir "$dst"
 cd "$dst"
 cp -a /app/backend /app/dist /opt/blender .
 ln -s dist public
-cp /app/deploy/spark/{startup-app.sh,preview.py,blender-run} .
+cp /app/deploy/spark/{startup-app.sh,preview.py,check_site.py,blender-run} .
 mkdir -p python/lib python/bin libs
 cp -a /usr/local/lib/python3.11 python/lib/
 cp -L /usr/local/bin/python3.11 python/bin/python

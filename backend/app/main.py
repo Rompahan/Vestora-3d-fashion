@@ -21,7 +21,7 @@ from backend.app.ai_design import (
     DesignProviderError, DesignRequest, GarmentDesign, design_provider, interpret_design,
 )
 from backend.app.jobs import JobQueue
-from backend.app.storage import GENERATED_DIR, RECORDS_DIR
+from backend.app.storage import GENERATED_DIR, RECORDS_DIR, clear_abandoned_fits
 from backend.app.fit_records import read_record, record_path, write_record
 from backend.app.tech_pack import TechPackRequest, export_tech_pack, uploaded_reference
 from backend.blender_config import get_blender_executable
@@ -89,6 +89,7 @@ job_queue = JobQueue(RECORDS_DIR / "jobs.sqlite3", run_job, capacity=MAX_JOBS)
 
 @asynccontextmanager
 async def lifespan(_app):
+    clear_abandoned_fits(GENERATED_DIR, GENERATION_TIMEOUT)
     job_queue.start()
     try:
         yield

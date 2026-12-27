@@ -76,6 +76,13 @@ def fit(body_name, garment_id, profile, simulate_cloth=False, design=None):
     (FIT_DIR / f"{stem}.log").write_text(run.stdout + run.stderr, encoding="utf-8")
     if run.returncode != 0 or not validate_glb(output):
         raise AssertionError(f"{stem}: fitting did not produce a valid GLB")
+    doc = glb_document(output)
+    for mesh in doc["meshes"]:
+        for primitive in mesh["primitives"]:
+            attrs = primitive["attributes"]
+            for name in ("_GAP_MM", "_TRIM"):
+                data = doc["accessors"][attrs[name]]
+                assert data["type"] == "SCALAR" and data["count"] == doc["accessors"][attrs["POSITION"]]["count"]
     metrics = json.loads(result_file.read_text(encoding="utf-8"))
     assert metrics["vertices"] > 0, f"{stem}: missing fitted vertices"
     assert metrics["remaining_penetrations"] == 0, f"{stem}: residual inside vertices: {metrics}"

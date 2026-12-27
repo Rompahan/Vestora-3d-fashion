@@ -2,9 +2,10 @@ import React, { Suspense, useState, useEffect } from 'react'
 import { Canvas, useThree } from '@react-three/fiber'
 import { useProgress, OrbitControls, useGLTF } from '@react-three/drei'
 import * as THREE from 'three'
-import { fabric, mannequin, weave } from './studioMaterials'
+import { clearanceMaterial, gapBands, fabric, mannequin, weave } from './studioMaterials'
 
-function FittedGarmentModel({ modelPath, kind, customTexture, onReady }: {
+function FittedGarmentModel({ modelPath, kind, customTexture, onReady, heat }: {
+  heat: boolean
   kind: string
   modelPath: string
   customTexture: string | null
@@ -19,14 +20,15 @@ function FittedGarmentModel({ modelPath, kind, customTexture, onReady }: {
     clone.traverse(object => {
       if (object instanceof THREE.Mesh) {
         object.castShadow = object.receiveShadow = true
-        const finish = (source: THREE.Material) => fabric(source, kind, relief)
+        const finish = (source: THREE.Material) => heat && object.geometry.hasAttribute('_gap_mm')
+          ? clearanceMaterial(kind) : fabric(source, kind, relief)
         object.material = Array.isArray(object.material)
           ? object.material.map(finish)
           : finish(object.material)
       }
     })
     return clone
-  }, [scene, kind, relief])
+  }, [scene, kind, relief, heat])
 
   useEffect(() => {
     return () => {
@@ -39,7 +41,7 @@ function FittedGarmentModel({ modelPath, kind, customTexture, onReady }: {
   }, [garment])
 
   useEffect(() => {
-    if (!customTexture) return
+    if (!customTexture || heat) return
     let cancelled = false
     const restored: Array<{ material: THREE.MeshStandardMaterial, map: THREE.Texture | null }> = []
     const texture = new THREE.TextureLoader().load(customTexture, loaded => {
@@ -68,7 +70,7 @@ function FittedGarmentModel({ modelPath, kind, customTexture, onReady }: {
       texture.dispose()
       invalidate()
     }
-  }, [garment, customTexture, invalidate])
+  }, [garment, customTexture, invalidate, heat])
 
   useEffect(() => {
     onReady(modelPath)
@@ -135,7 +137,7 @@ function CameraRig({ pose, height, width }: { pose: Pose, height: number, width:
 }
 
 function Model({ modelPath, garmentPath, customTexture, kind, onGarmentReady, onGarmentError,
-  tone, pose }: StudioProps & { tone: string, pose: Pose }) {
+  tone, pose, heat }: StudioProps & { heat: boolean, tone: string, pose: Pose }) {
   const { scene } = useGLTF(modelPath)
   const { offset, height, width } = React.useMemo(() => {
     const box = new THREE.Box3().setFromObject(scene, true)
@@ -164,7 +166,7 @@ function Model({ modelPath, garmentPath, customTexture, kind, onGarmentReady, on
         {garmentPath && (
           <GarmentLoadBoundary key={garmentPath} onError={() => onGarmentError(garmentPath)}>
             <Suspense fallback={null}>
-              <FittedGarmentModel modelPath={garmentPath} kind={kind}
+              <FittedGarmentModel heat={heat} modelPath={garmentPath} kind={kind}
                 customTexture={customTexture} onReady={onGarmentReady} />
             </Suspense>
           </GarmentLoadBoundary>
@@ -200,6 +202,8 @@ type Tools = {
 
 export default function FittingStudio({ expanded, onExpand, compare, original, stage, ...props }: StudioProps & Tools) {
   const loading = useProgress(state => state.active)
+  const [heat, setHeat] = useState(false)
+  const [a, b, c] = gapBands(props.kind)
   const [tone, setTone] = useState(tones.Amber)
   const [pose, setPose] = useState<Pose>({ view: 'Front' })
   return (
@@ -215,7 +219,7 @@ export default function FittingStudio({ expanded, onExpand, compare, original, s
         <directionalLight position={[4, 1, 2]} color="#e2eeff" intensity={0.72} />
         <directionalLight position={[2, 3, -4]} color="#fff9f2" intensity={2.3} />
         <Suspense fallback={null}>
-          <Model {...props} tone={tone} pose={pose} />
+          <Model heat={heat} {...props} tone={tone} pose={pose} />
         </Suspense>
       </Canvas>
       <div className="absolute top-4 left-3 flex gap-1 text-xs font-semibold text-zinc-900">
@@ -226,6 +230,19 @@ export default function FittingStudio({ expanded, onExpand, compare, original, s
           {original ? 'Show after' : 'Show before'}
         </button>}
       </div>
+      {props.garmentPath && <div className="absolute top-18 left-3 text-xs text-zinc-900">
+        <button type="button" aria-pressed={heat} onClick={() => setHeat(!heat)}
+          className="rounded-full px-3 py-2 bg-white/95 font-semibold cursor-pointer aria-pressed:bg-zinc-900 aria-pressed:text-white">
+          Fit map
+        </button>
+        {heat && <div className="mt-1 rounded-xl p-2 bg-white/95 shadow-sm">
+          <strong>Body gap · mm</strong>
+          <div><span className="text-red-600">●</span> &lt;{a} near</div>
+          <div><span className="text-orange-500">●</span> {a}–{b} close</div>
+          <div><span className="text-green-600">●</span> {b}–{c} regular</div>
+          <div><span className="text-blue-600">●</span> ≥{c} loose</div>
+        </div>}
+      </div>}
       {(stage || loading) && <Progress label={stage ?? 'Loading model'} />}
       <div role="group" aria-label="Avatar tone"
         className="absolute top-4 right-2 flex gap-1 md:gap-2 rounded-full bg-white/80 p-2 shadow-sm">

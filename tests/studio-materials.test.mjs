@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as THREE from 'three'
-import { fabric, mannequin, weave } from '../src/components/studioMaterials.ts'
+import { clearanceMaterial, gapBands, fabric, mannequin, weave } from '../src/components/studioMaterials.ts'
 
 test('cotton and fleece have distinct relief without modifying cached GLBs', () => {
   const base = new THREE.MeshStandardMaterial({ color: '#2563C9', side: THREE.DoubleSide })
@@ -39,4 +39,17 @@ test('each mannequin supplies its own height to the base layer shader', () => {
     assert.match(shader.vertexShader, /studioPosition =/)
     assert.match(shader.fragmentShader, /studioPosition \/ bodyHeight/)
   }
+})
+
+test('clearance thresholds follow garment type and use millimetres', () => {
+  for (const kind of ['shirt', 'hoodie', 'jacket']) {
+    const bands = gapBands(kind)
+    const material = clearanceMaterial(kind)
+    assert.ok(0 < bands[0] && bands[0] < bands[1] && bands[1] < bands[2])
+    assert.deepEqual(material.uniforms.bands.value.toArray(), bands)
+    assert.match(material.vertexShader, /_gap_mm/)
+    material.dispose()
+  }
+  assert.ok(gapBands('shirt')[2] < gapBands('hoodie')[2])
+  assert.ok(gapBands('hoodie')[2] < gapBands('jacket')[2])
 })

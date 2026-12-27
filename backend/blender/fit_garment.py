@@ -385,6 +385,95 @@ def bake_all(garments, points):
         start = end
 
 
+def simplify_fleece(obj, ratio):
+    # Reduce dense panels before fitting, so collision tests use the final topology.
+    if len(obj.data.vertices) < 5000:
+        return
+    modifier = obj.modifiers.new("Fleece detail", "DECIMATE")
+    group = obj.vertex_groups.new(name="Flat fabric")
+    group.add([v.index for v in obj.data.vertices if not v.select], 1, "REPLACE")
+    modifier.vertex_group = group.name
+    modifier.vertex_group_factor = 1000
+    modifier.ratio = ratio
+    modifier.use_collapse_triangulate = True
+    bpy.context.view_layer.objects.active = obj
+    bpy.ops.object.modifier_apply(modifier=modifier.name)
+
+
+def prepare_hoodie(garments, angle, ratio):
+    # Weld the four export chunks before reducing triangles. Preserve borders
+    # and sharp folds via the decimation group.
+    bpy.ops.object.select_all(action="DESELECT")
+    for panel in garments:
+        panel.select_set(True)
+    bpy.context.view_layer.objects.active = garments[0]
+    bpy.ops.object.join()
+    garments = [garments[0]]
+    mesh = bmesh.new()
+    mesh.from_mesh(garments[0].data)
+    bmesh.ops.remove_doubles(mesh, verts=list(mesh.verts), dist=0.000001)
+    mesh.normal_update()
+    for v in mesh.verts:
+        v.select = False
+    for edge in mesh.edges:
+        if not edge.is_manifold or edge.calc_face_angle(0) > angle:
+            for v in edge.verts:
+                v.select = True
+    mesh.to_mesh(garments[0].data)
+    mesh.free()
+    simplify_fleece(garments[0], ratio)
+    return garments
+
+
+def annotate_surface(obj, tree):
+    # Distances in millimetres on the final, draped surface. Quantize to
+    # tenths of a millimetre for repeatable attributes and smaller transfers.
+    mesh = obj.data
+    gaps = np.array([tree.find_nearest(v.co)[3] for v in mesh.vertices])
+    gap = mesh.attributes.new("_GAP_MM", "FLOAT", "POINT")
+    gap.data.foreach_set("value", np.round(gaps * 1000, 1).astype(np.float32))
+
+    # Trace panel edges from open borders and UV splits. Interpolate the
+    # mask over adjacent triangles for the narrow raised binding in the viewer.
+    edges = np.empty(len(mesh.loops), dtype=np.int32)
+    mesh.loops.foreach_get("edge_index", edges)
+    border = np.bincount(edges, minlength=len(mesh.edges)) == 1
+    ends = np.empty(len(mesh.edges) * 2, dtype=np.int32)
+    mesh.edges.foreach_get("vertices", ends)
+    trim = np.zeros(len(mesh.vertices), dtype=np.float32)
+    trim[ends.reshape(-1, 2)[border]] = 1
+    if mesh.uv_layers:
+        indices = np.empty(len(mesh.loops), dtype=np.int32)
+        mesh.loops.foreach_get("vertex_index", indices)
+        uv = np.empty(len(mesh.loops) * 2, dtype=np.float32)
+        mesh.uv_layers[0].data.foreach_get("uv", uv)
+        uv = uv.reshape(-1, 2)
+        first = np.zeros((len(trim), 2), dtype=np.float32)
+        first[indices] = uv
+        # Decimation can leave isolated UV splits inside a flat panel.
+        # Only bind continuous chains, including open borders.
+        split = trim.astype(bool)
+        trim.fill(0)
+        split[indices[np.any(np.abs(first[indices] - uv) > 0.08, axis=1)]] = True
+        pairs = ends.reshape(-1, 2)
+        linked = pairs[split[pairs].all(axis=1)]
+        neighbors = {}
+        for a, b in linked:
+            neighbors.setdefault(a, []).append(b)
+            neighbors.setdefault(b, []).append(a)
+        while neighbors:
+            start = next(iter(neighbors))
+            stack, chain = [start], []
+            while stack:
+                v = stack.pop()
+                if v in neighbors:
+                    chain.append(v)
+                    stack.extend(neighbors.pop(v))
+            if len(chain) >= 32:
+                trim[chain] = 1
+    mesh.attributes.new("_TRIM", "FLOAT", "POINT").data.foreach_set("value", trim)
+
+
 def fit_surface(garments, fitter, tree, garment_id):
     if garment_id == "jacket":
         for obj in garments:
@@ -464,7 +553,22 @@ def fit_garment(body_path, garment_path, garment_id, output_path, result_path, s
     for obj in garments:
         if obj.data.users > 1:
             obj.data = obj.data.copy()
-    baseline, faces, initial_penetrations, quality = fit_surface(garments, fitter, tree, garment_id)
+    if garment_id == "hoodie":
+        # If folds cross, protect more creases and shift the reduction onto
+        # flatter panels. Never ship a broken mesh to save transfer bytes.
+        for angle, ratio in ((0.25, 0.405), (0.22, 0.38)):
+            garments = prepare_hoodie(garments, angle, ratio)
+            fitted = fit_surface(garments, fitter, tree, garment_id)
+            if not any(fitted[-1].values()):
+                break
+            for obj in garments:
+                bpy.data.objects.remove(obj, do_unlink=True)
+            garments = import_meshes(garment_path)
+        else:
+            fitted = fit_surface(garments, fitter, tree, garment_id)
+    else:
+        fitted = fit_surface(garments, fitter, tree, garment_id)
+    baseline, faces, initial_penetrations, quality = fitted
     bake_all(garments, baseline)
     simulation = {"requested": False, "applied": False}
     if simulate_cloth:
@@ -479,11 +583,20 @@ def fit_garment(body_path, garment_path, garment_id, output_path, result_path, s
             while len(layers) > 1:
                 layers.remove(layers[-1])
     apply_design_material(garments, garment_id, design)
+    if garment_id == "hoodie" and len(garments) == 1:
+        # Two draw groups keep each index buffer within glTF's 16-bit range.
+        # Geometry stays welded and the two primitives share the same finish.
+        mesh = garments[0].data
+        mesh.materials.append(mesh.materials[0].copy())
+        groups = np.fromiter((face.center.x > 0 for face in mesh.polygons), dtype=np.int32)
+        mesh.polygons.foreach_set("material_index", groups)
+        mesh.update()
     bpy.ops.object.select_all(action="DESELECT")
     for obj in garments:
+        annotate_surface(obj, tree)
         obj.select_set(True)
     bpy.context.view_layer.objects.active = garments[0]
-    bpy.ops.export_scene.gltf(filepath=str(output_path), export_format="GLB", use_selection=True)
+    bpy.ops.export_scene.gltf(filepath=str(output_path), export_format="GLB", use_selection=True, export_attributes=True)
     stats = {
         "vertices": len(baseline),
         "initial_penetrations": initial_penetrations,
