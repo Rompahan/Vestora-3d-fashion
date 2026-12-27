@@ -72,12 +72,21 @@ export function fabric(source: THREE.Material, kind: string, relief: THREE.Textu
   }
   // Follow the panel boundaries and UV splits authored into the fitted mesh.
   material.onBeforeCompile = shader => {
+    shader.uniforms.nap = { value: fleece ? 0.17 : kind === 'shirt' ? 0.09 : 0.045 }
     shader.uniforms.stitchPitch = { value: fleece ? 0.006 : 0.004 }
     shader.vertexShader = 'attribute float _trim; varying float binding; varying vec3 panel;\n' +
       shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n binding = _trim; panel = position;')
-    shader.fragmentShader = 'varying float binding; varying vec3 panel; uniform float stitchPitch;\n' +
+    shader.fragmentShader = 'varying float binding; varying vec3 panel; uniform float stitchPitch; uniform float nap;\n' +
       shader.fragmentShader.replace('#include <color_fragment>', `
         #include <color_fragment>
+        // Subtle dye variation stays attached to the material at every angle.
+        // Suppress subpixel grain in wide views to avoid shimmering.
+        vec3 fiber = panel * 720.;
+        float coverage = 1. - smoothstep(.5, 2.2, length(fwidth(fiber)));
+        vec3 cell = fract(floor(fiber) * vec3(.1031,.1030,.0973));
+        cell += dot(cell, cell.yzx + 33.33);
+        float fleck = fract((cell.x + cell.y) * cell.z);
+        diffuseColor.rgb *= 1. + nap * coverage * (fleck - .5);
         float edge = smoothstep(.55, .95, binding);
         float piping = smoothstep(.42, .64, binding) * (1. - smoothstep(.64, .85, binding));
         // Fade fine stitching below pixel resolution.

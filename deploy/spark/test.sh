@@ -31,7 +31,13 @@ ready() {
   return 1
 }
 ready
-for url in app api/ready api/preview/storage generated/example.glb; do
+# Catch partial frontend updates that would silently fall back to the plain body.
+for asset in details.json skin.webp eyes.webp brows.webp lashes.webp hair.webp shoes.webp; do
+  test -s "$volume/app/dist/studio/$asset"
+  curl -fsS -u "preview:$VESTORA_PASSWORD" "http://127.0.0.1:8080/studio/$asset" |
+    cmp - "$volume/app/dist/studio/$asset"
+done
+for url in app api/ready api/preview/storage studio/skin.webp generated/example.glb; do
   test "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8080/$url")" = 401
 done
 du -sB1 "$volume/app" out/vestora-spark.tar.gz
