@@ -1,8 +1,11 @@
+import StudioAvatar from './StudioAvatar'
+import { renderPhoto } from './photoRender'
+import type { RootState } from '@react-three/fiber'
 import React, { Suspense, useState, useEffect } from 'react'
 import { Canvas, useThree } from '@react-three/fiber'
 import { useProgress, OrbitControls, useGLTF } from '@react-three/drei'
 import * as THREE from 'three'
-import { clearanceMaterial, gapBands, fabric, mannequin, weave } from './studioMaterials'
+import { clearanceMaterial, gapBands, fabric, weave } from './studioMaterials'
 
 function FittedGarmentModel({ modelPath, kind, customTexture, onReady, heat }: {
   heat: boolean
@@ -107,7 +110,7 @@ type StudioProps = {
   onGarmentError: (path: string) => void
 }
 
-const views = ['Front', 'Side', 'Back', 'Detail'] as const
+const views = ['Front', 'Side', 'Back', 'Portrait', 'Detail'] as const
 type View = typeof views[number]
 const tones = { Sand: '#e6b89a', Amber: '#bb805f', Umber: '#764837' }
 
@@ -121,12 +124,13 @@ function CameraRig({ pose, height, width }: { pose: Pose, height: number, width:
     const { view } = pose
     const detail = view === 'Detail'
     const aspect = size.width / size.height
-    const frame = detail ? Math.max(0.49, 0.38 / aspect) * height
+    const portrait = view === 'Portrait'
+    const frame = portrait ? Math.max(0.614, 0.44 / aspect) * height : detail ? Math.max(0.49, 0.38 / aspect) * height
       : Math.max(height * (size.height < 550 ? 1.46 : 1.24), width * 1.14 / aspect)
     const distance = frame / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)))
-    const y = detail ? height * 0.177 : 0
+    const y = portrait ? height * 0.249 : detail ? height * 0.177 : 0
     controls.current.target.set(0, y, 0)
-    camera.position.set(view === 'Side' ? distance : 0, y + height * 0.06,
+    camera.position.set(view === 'Side' ? distance : portrait ? distance * 0.18 : 0, y + height * (portrait ? 0.032 : 0.06),
       view === 'Side' ? 0 : view === 'Back' ? -distance : distance)
     controls.current.update()
     invalidate()
@@ -144,25 +148,12 @@ function Model({ modelPath, garmentPath, customTexture, kind, onGarmentReady, on
     const size = box.getSize(new THREE.Vector3())
     return { offset: box.getCenter(new THREE.Vector3()).negate(), height: size.y, width: size.x }
   }, [scene])
-  const skin = React.useMemo(() => mannequin(tone, height), [tone, height])
-  useEffect(() => () => skin.dispose(), [skin])
-  const body = React.useMemo(() => {
-    const clone = scene.clone(true)
-    clone.traverse(object => {
-      if (object instanceof THREE.Mesh) {
-        object.material = skin
-        object.castShadow = object.receiveShadow = true
-      }
-    })
-    return clone
-  }, [scene, skin])
-
   return (
     <>
       <CameraRig pose={pose} height={height} width={width} />
       {/* A single translation keeps both GLBs registered in world metres. */}
       <group position={offset}>
-        <primitive object={body} />
+        <StudioAvatar source={scene} tone={tone} height={height} />
         {garmentPath && (
           <GarmentLoadBoundary key={garmentPath} onError={() => onGarmentError(garmentPath)}>
             <Suspense fallback={null}>
@@ -172,9 +163,9 @@ function Model({ modelPath, garmentPath, customTexture, kind, onGarmentReady, on
           </GarmentLoadBoundary>
         )}
       </group>
-      <mesh receiveShadow position={[0, -height / 2, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+      <mesh name="Floor" receiveShadow position={[0, -height / 2 - 0.017, 0]} rotation={[-Math.PI / 2, 0, 0]}>
         <planeGeometry args={[12, 12]} />
-        <shadowMaterial transparent opacity={0.145} />
+        <shadowMaterial transparent opacity={0.27} />
       </mesh>
     </>
   )
@@ -201,23 +192,25 @@ type Tools = {
 }
 
 export default function FittingStudio({ expanded, onExpand, compare, original, stage, ...props }: StudioProps & Tools) {
+  const [root, setRoot] = useState<RootState | null>(null)
   const loading = useProgress(state => state.active)
   const [heat, setHeat] = useState(false)
   const [a, b, c] = gapBands(props.kind)
   const [tone, setTone] = useState(tones.Amber)
   const [pose, setPose] = useState<Pose>({ view: 'Front' })
+
   return (
     <section aria-label="3D fitting studio" className="relative min-h-0 min-w-0 flex-1"
       style={{ background: 'radial-gradient(ellipse at 48% 39%, #eeeae6, #ccc9ca 62%, #a9a7ae)' }}>
-      <Canvas camera={{ fov: 31, near: 0.03, far: 40 }} dpr={[1, 1.75]}
+      <Canvas onCreated={setRoot} camera={{ fov: 31, near: 0.03, far: 40 }} dpr={[1, 1.75]}
         frameloop="demand" shadows="percentage" gl={{ antialias: true }}>
-        <hemisphereLight args={['#fff6ee', '#ccd5ec', 1.5]} />
-        <directionalLight castShadow position={[-3, 5, 4]} intensity={2.15} color="#fff4e9"
+        <hemisphereLight args={['#fffaf4', '#d7d4d2', 1.25]} />
+        <directionalLight name="Softbox" castShadow position={[-3, 5, 4]} intensity={2.45} color="#fff4e9"
           shadow-mapSize={[1024, 1024]} shadow-radius={5} shadow-normalBias={0.004}
           shadow-bias={-0.00015} shadow-camera-left={-1.45} shadow-camera-right={1.45}
           shadow-camera-top={1.45} shadow-camera-bottom={-1.45} shadow-camera-far={12} />
-        <directionalLight position={[4, 1, 2]} color="#e2eeff" intensity={0.72} />
-        <directionalLight position={[2, 3, -4]} color="#fff9f2" intensity={2.3} />
+        <directionalLight name="Bounce" position={[4, 1, 2]} color="#e2eeff" intensity={0.72} />
+        <directionalLight position={[2, 3, -4]} color="#fff9f2" intensity={1.55} />
         <Suspense fallback={null}>
           <Model heat={heat} {...props} tone={tone} pose={pose} />
         </Suspense>
@@ -256,10 +249,62 @@ export default function FittingStudio({ expanded, onExpand, compare, original, s
         className="absolute bottom-4 left-1/2 -translate-x-1/2 flex rounded-full p-1 bg-white/85 shadow-md">
         {views.map(view => (
           <button key={view} type="button" aria-pressed={pose.view === view}
-            className="cursor-pointer rounded-full px-3 py-2 text-xs font-semibold text-zinc-700 aria-pressed:bg-zinc-900 aria-pressed:text-white"
+            className="cursor-pointer rounded-full px-2 md:px-3 py-2 text-xs font-semibold text-zinc-700 aria-pressed:bg-zinc-900 aria-pressed:text-white"
             onClick={() => setPose({ view })}>{view}</button>
         ))}
       </div>
+      {root && !heat && !stage && !loading && props.garmentPath && (
+        <PhotoMode key={[props.garmentPath, tone, original, expanded].join(':')} root={root} kind={props.kind} />
+      )}
     </section>
   )
+}
+
+function PhotoMode({ root, kind }: { root: RootState, kind: string }) {
+  const [photo, setPhoto] = useState(false)
+  return photo
+    ? <PhotoPanel root={root} kind={kind} close={() => setPhoto(false)} />
+    : <button type="button" onClick={() => setPhoto(true)}
+      className="absolute right-3 top-18 cursor-pointer rounded-full bg-zinc-900 px-4 py-2 text-xs font-semibold text-white shadow-sm">
+      Photo render
+    </button>
+}
+
+function PhotoPanel({ root, kind, close }: { root: RootState, kind: string, close: () => void }) {
+  const [progress, setProgress] = useState(0)
+  const [url, setUrl] = useState('')
+  const [error, setError] = useState('')
+  useEffect(() => {
+    const control = new AbortController()
+    let src = ''
+    const camera = root.camera
+    if (!(camera instanceof THREE.PerspectiveCamera)) return
+    renderPhoto({ renderer: root.gl, scene: root.scene, camera, signal: control.signal, progress: setProgress })
+      .then(blob => {
+        if (control.signal.aborted) return
+        src = URL.createObjectURL(blob)
+        setUrl(src)
+      }).catch(reason => {
+        if (!control.signal.aborted) setError(reason.message || 'Could not render this view.')
+      })
+    return () => {
+      control.abort()
+      if (src) URL.revokeObjectURL(src)
+    }
+  }, [root])
+  return <section aria-label="Photo studio" className="absolute inset-0 z-10 bg-[#e6e3dd] text-zinc-900 grid place-items-center">
+    {url ? <img src={url} className="absolute inset-0 size-full object-contain" alt="Studio render of the fitted garment" />
+      : error ? <p role="alert" className="px-6 text-sm">{error}</p>
+      : <div className="text-center text-sm">
+        <p className="font-semibold">Rendering on this device · {progress}%</p>
+        <progress className="mt-3 accent-zinc-800" value={progress} max={100} />
+      </div>}
+    <button onClick={close} className="absolute left-3 top-4 cursor-pointer rounded-full bg-white px-4 py-3 text-xs font-semibold">
+      {url || error ? 'Interactive 3D' : 'Cancel'}
+    </button>
+    {url && <a href={url} download={`Vestora-${kind}.png`}
+      className="absolute right-3 top-4 rounded-full bg-zinc-900 px-4 py-3 text-xs font-semibold text-white">
+      Save PNG
+    </a>}
+  </section>
 }

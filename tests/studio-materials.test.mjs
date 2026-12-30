@@ -53,3 +53,25 @@ test('clearance thresholds follow garment type and use millimetres', () => {
   assert.ok(gapBands('shirt')[2] < gapBands('hoodie')[2])
   assert.ok(gapBands('hoodie')[2] < gapBands('jacket')[2])
 })
+
+test('studio attachments match the bundled avatar and include all texture files', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const asset = name => readFile(new URL('../public/' + name, import.meta.url))
+  const glb = await asset('avatar.glb')
+  const doc = JSON.parse(glb.toString('utf8', 20, 20 + glb.readUInt32LE(12)))
+  const count = doc.accessors[doc.meshes[0].primitives[0].attributes.POSITION].count
+  assert.equal(count, 14517)
+  const data = JSON.parse(await asset('studio/details.json'))
+  for (const name of ['eyes', 'brows', 'lashes', 'hair', 'shoes', 'skin']) {
+    const bytes = await asset('studio/' + name + '.webp')
+    assert.equal(bytes.toString('ascii', 8, 12), 'WEBP')
+    if (name === 'skin') continue
+    const { anchor, offset, uv, index } = data[name]
+    assert.equal(anchor.length, offset.length)
+    assert.equal(anchor.length * 2, uv.length * 3)
+    assert.ok(anchor.every(i => Number.isInteger(i) && i >= 0 && i < count))
+    assert.ok(offset.every(v => Number.isFinite(v) && Math.abs(v) < 5000))
+    assert.ok(index.length > 0 && index.length % 3 === 0)
+    assert.ok(index.every(i => Number.isInteger(i) && i >= 0 && i < uv.length / 2))
+  }
+})

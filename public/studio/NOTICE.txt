@@ -1,0 +1,17 @@
+Vestora studio avatar
+Source: MakeHuman Community system assets, makehuman_system
+https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html
+https://files.makehumancommunity.org/asset_packs/makehuman_system_assets/makehuman_system_assets_cc0.zip
+CC0 1.0 Universal — https://creativecommons.org/publicdomain/zero/1.0/
+Original authors include Data Collection AB, Joel Palmius and Jonas Hauquier.
+
+skin.webp: young_caucasian_male2
+eyes.webp: brown_eye
+hair.webp: short01
+brows.webp: eyebrow002
+lashes.webp: eyelashes01
+shoes.webp: shoes05
+Textures were converted to WebP. details.json contains derived triangles, UVs
+and three-point anchors for high-poly eyes, short01, eyebrow002, eyelashes01
+and shoes05 on the neutral Vestora avatar (MPFB hm08, 14,517 glTF vertices).
+Offset units are 0.01 mm. UV units are 1/65535. Geometry is for display only.
