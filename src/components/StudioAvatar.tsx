@@ -1,3 +1,4 @@
+import { refineHead } from './relaxedPose'
 import { Component, useEffect, useMemo, type ReactNode } from 'react'
 import { useLoader } from '@react-three/fiber'
 import * as THREE from 'three'
@@ -82,16 +83,29 @@ function TexturedAvatar({ source, tone, height }: AvatarProps) {
     mesh.castShadow = mesh.receiveShadow = true
     mesh.material = skin
     if (position.count === 14517 && mesh.geometry.hasAttribute('uv')) {
+      const head = refineHead(mesh.geometry, height)
+      if (head !== mesh.geometry) extra.push(head)
+      mesh.geometry = head
       skin.map = maps[0]
       skin.color.set(tone === '#e6b89a' ? '#ffffff' : tone === '#bb805f' ? '#e9c9af' : '#99644c')
       for (const [i, name] of accessories.entries()) {
         const geometry = attach(position, details[name], height / 1.74977)
         const material = new THREE.MeshStandardMaterial({
-          map: maps[i + 1], roughness: [0.18, 0.71, 0.8, 0.84, 0.8][i],
+          map: maps[i + 1], roughness: [0.12, 0.58, 0.8, 0.84, 0.8][i],
           side: THREE.DoubleSide, alphaTest: name === 'hair' ? 0.28 : 0.05,
           transparent: name === 'brows' || name === 'lashes',
           depthWrite: name !== 'brows' && name !== 'lashes',
         })
+        if (name === 'hair') {
+          material.alphaToCoverage = true
+          material.onBeforeCompile = shader => {
+            shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>', `
+              #include <color_fragment>
+              float strand = vMapUv.x * 1600. + 3. * sin(vMapUv.y * 27.);
+              diffuseColor.rgb *= 1. + .19 * sin(strand) * (1. - smoothstep(.5,3.,fwidth(strand)));
+            `)
+          }
+        }
         if (name === 'eyes') {
           // A rectangular catchlight from the studio softbox on the cornea.
           material.onBeforeCompile = shader => {
@@ -99,7 +113,7 @@ function TexturedAvatar({ source, tone, height }: AvatarProps) {
               vec3 reflection = reflect(-normalize(vViewPosition), normal);
               vec2 delta = abs(reflection.xy - vec2(-0.36, 0.48));
               float spot = (1.0 - smoothstep(.08,.15,delta.x)) * (1.0 - smoothstep(.11,.16,delta.y));
-              outgoingLight += vec3(spot * smoothstep(.1,.6,reflection.z) * .82);
+              outgoingLight += vec3((spot + .32 * (1. - smoothstep(.04,.10,length(reflection.xy - vec2(.41,.2))))) * smoothstep(.1,.6,reflection.z) * .94);
               #include <opaque_fragment>
             `)
           }

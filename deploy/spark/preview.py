@@ -4,12 +4,14 @@ import base64
 import logging
 import os
 import secrets
-import shutil
+from functools import partial
+from contextlib import closing
 from pathlib import Path
 
 from starlette.responses import PlainTextResponse, JSONResponse
 
-from backend.app.main import app as vestora
+from backend.app.main import app as vestora, job_queue
+from backend.app.preview_storage import admit, compact, usage
 from backend.app.storage import DATA_DIR
 from check_site import check_site
 
@@ -40,6 +42,8 @@ async def probe():
 
 async def app(scope, receive, send):
     if scope["type"] == "lifespan":
+        await asyncio.to_thread(compact, DATA_DIR)
+        job_queue.admission = partial(admit, DATA_DIR)
         task = asyncio.create_task(probe())
         try:
             return await vestora(scope, receive, send)
@@ -51,23 +55,13 @@ async def app(scope, receive, send):
         response = PlainTextResponse("Login required", 401, headers={"WWW-Authenticate": 'Basic realm="Vestora"'})
         return await response(scope, receive, send)
     report = scope["method"] == "GET" and scope["path"] == "/api/preview/storage"
-    if report or scope["method"] == "POST" and scope["path"] in {
-        "/api/jobs/body", "/api/jobs/fit", "/api/body/generate", "/api/garment/fit"
-    }:
-        used = 0
-        for path in DATA_DIR.rglob("*"):
-            try:
-                used += path.stat().st_size
-            except FileNotFoundError:
-                continue  # Temporary fitting files may disappear during polling.
-        limit = 200_000_000
-        # Leave room for two concurrent preview jobs and their records.
-        full = used + 16_000_000 > limit or shutil.disk_usage(DATA_DIR).free < 120_000_000
-        if report:
-            return await JSONResponse({"used": used, "limit": limit, "full": full},
-                                      headers={"Cache-Control": "no-store"})(scope, receive, send)
-        if full:
-            return await PlainTextResponse("Preview storage full", 507)(scope, receive, send)
+    if report:
+        def report_usage():
+            with closing(job_queue.connect()) as db:
+                active = db.execute("SELECT COUNT(*) FROM jobs WHERE status IN ('queued','running')").fetchone()[0]
+            return usage(DATA_DIR, active)
+        return await JSONResponse(await asyncio.to_thread(report_usage),
+                                  headers={"Cache-Control": "no-store"})(scope, receive, send)
 
     async def private(message):
         if message["type"] == "http.response.start":
