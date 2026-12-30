@@ -43,6 +43,8 @@ async function run() {
     for (const name of ['T-shirt', 'Hoodie', 'Jacket']) {
       await click(name === 'T-shirt' ? 'Generate Body' : name)
       await page.getByText('Fitted to avatar.', { exact: true }).waitFor()
+      await click('Fit pose')
+      await click('Relax arms')
       await click('Portrait')
       await snapshot(name, 1600)
       await click('Fit map')

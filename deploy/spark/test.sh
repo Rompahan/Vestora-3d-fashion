@@ -31,6 +31,7 @@ ready() {
   return 1
 }
 ready
+docker run --rm vestora-build python -m unittest backend.tests.test_preview_storage
 # Catch partial frontend updates that would silently fall back to the plain body.
 for asset in details.json skin.webp eyes.webp brows.webp lashes.webp hair.webp shoes.webp; do
   test -s "$volume/app/dist/studio/$asset"
@@ -44,7 +45,7 @@ du -sB1 "$volume/app" out/vestora-spark.tar.gz
 docker exec spark cat /sys/fs/cgroup/cpu.max /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.swap.max
 test "$(curl -s -u preview:wrong -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/app)" = 401
 truncate -s 200000000 "$volume/.vestora-data/quota-test"
-test "$(curl -s -u "preview:$VESTORA_PASSWORD" -X POST -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/jobs/body)" = 507
+test "$(curl -s -u "preview:$VESTORA_PASSWORD" -H 'Content-Type: application/json' -d '{"height":175,"chest":100,"waist":85,"hips":98,"shoulders":46,"neck":39,"arm_length":62,"inseam":84}' -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/jobs/body)" = 507
 curl -fsS -u "preview:$VESTORA_PASSWORD" http://127.0.0.1:8080/api/preview/storage | grep -q '"full":true'
 rm "$volume/.vestora-data/quota-test"
 curl -fsS -u "preview:$VESTORA_PASSWORD" http://127.0.0.1:8080/api/preview/storage | grep -q '"full":false'

@@ -75,3 +75,45 @@ test('studio attachments match the bundled avatar and include all texture files'
     assert.ok(index.every(i => Number.isInteger(i) && i >= 0 && i < uv.length / 2))
   }
 })
+
+import { armRig, refineHead, relax, fastener } from '../src/components/relaxedPose.ts'
+
+test('relaxed pose preserves rest data, shoe positions and hand width', () => {
+  const mesh = new THREE.Mesh()
+  assert.equal(armRig(mesh), null)
+  const joints = {}
+  for (const [side, sign] of [['r', -1], ['l', 1]]) {
+    joints['joint-' + side + '-shoulder'] = [.2 * sign, 0, 1.4]
+    joints['joint-' + side + '-elbow'] = [.4 * sign, 0, 1.18]
+  }
+  mesh.userData.vestora_fitting_landmarks = JSON.stringify({ joints })
+  const rig = armRig(mesh)
+  const rest = new THREE.Float32BufferAttribute([.57,1,.25, .61,1,.25, .24,.1,.1], 3)
+  mesh.geometry.setAttribute('position', rest)
+  const posed = relax(mesh.geometry, rig)
+  const v = i => new THREE.Vector3().fromBufferAttribute(posed.attributes.position, i)
+  assert.ok(v(0).x < .45 && v(0).y < .9)
+  assert.ok(Math.abs(v(0).distanceTo(v(1)) - .04) < 1e-6)
+  assert.equal(v(2).x, rest.getX(2))
+  assert.equal(rest.getY(0), 1)
+})
+
+test('face refinement retains attachment vertices and normalized UVs', () => {
+  const input = new THREE.PlaneGeometry(.1,.1).translate(0,1.65,0)
+  const face = refineHead(input,1.75)
+  assert.equal(face.index.count, input.index.count * 4)
+  assert.deepEqual(face.attributes.position.array.slice(0,12), input.attributes.position.array)
+  assert.ok(face.attributes.uv.array.every(x => x >= 0 && x <= 1))
+})
+
+test('zipper instances stay at the two front edges', () => {
+  const g = new THREE.PlaneGeometry(.04,.6,1,100).translate(0,1.2,.15)
+  const zip = fastener(g)
+  assert.ok(zip.count > 100)
+  for (let i = 0; i < zip.count; i++) {
+    const m = new THREE.Matrix4()
+    zip.getMatrixAt(i,m)
+    assert.ok(Math.abs(Math.abs(m.elements[12]) - .019) < 1e-5)
+    assert.ok(m.elements[14] > .15)
+  }
+})

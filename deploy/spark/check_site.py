@@ -18,7 +18,7 @@ def check_site(url, authorization):
         raise ValueError("Use HTTPS or local loopback")
 
     def get(path, public=False):
-        conn.request("GET", path, headers={} if public else {"Authorization": authorization, "Accept": "text/html" if path == "/app" else "*/*"})
+        conn.request("GET", path, headers={} if public else {"Authorization": authorization, "Accept": "text/html" if path in ("/app", "/app/") else "*/*"})
         res = conn.getresponse()
         data = res.read()
         if res.status != (401 if public else 200):
@@ -26,8 +26,10 @@ def check_site(url, authorization):
         return data
 
     try:
-        get("/app", public=True)
-        page = get("/app").decode()
+        # Spark's edge can redirect /app to an HTTP URL. Always request
+        # the canonical path directly on the original secure connection.
+        get("/app/", public=True)
+        page = get("/app/").decode()
         scripts = re.findall(r'src="(/assets/[^"]+\.js)"', page)
         if not scripts:
             raise RuntimeError("Missing production script")

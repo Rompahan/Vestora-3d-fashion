@@ -24,6 +24,7 @@ class JobQueue:
         self.path = path
         self.handler = handler
         self.capacity = capacity
+        self.admission = None
         self.stopping = threading.Event()
         self.wakeup = threading.Event()
         self.worker = None
@@ -72,6 +73,10 @@ class JobQueue:
             # Serialize admission checks and inserts in the same transaction.
             db.execute("BEGIN IMMEDIATE")
             count = db.execute("SELECT COUNT(*) FROM jobs WHERE status IN ('queued', 'running')").fetchone()[0]
+            if self.admission:
+                cached = self.admission(db, kind, payload, count, job_id)
+                if cached:
+                    return {"job_id": cached, "status": "succeeded"}
             if count >= self.capacity:
                 raise HTTPException(429, "The Blender queue is full. Please retry shortly.", headers={"Retry-After": "5"})
             db.execute("INSERT INTO jobs (id, kind, payload, status, created_at, updated_at) VALUES (?, ?, ?, 'queued', ?, ?)",

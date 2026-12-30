@@ -16,7 +16,7 @@ export async function renderPhoto({ renderer, scene, camera, signal, progress }:
     throw new Error('Photo mode requires WebGL 2 floating point targets. Try another browser.')
   }
   const mobile = renderer.domElement.clientWidth < 640
-  const samples = mobile ? 12 : 24
+  const samples = mobile ? 6 : 10
   const size = mobile ? 1024 : 1600
   const view = camera.clone()
   const width = Math.max(1, Math.round(size * Math.min(1, view.aspect)))
@@ -36,22 +36,25 @@ export async function renderPhoto({ renderer, scene, camera, signal, progress }:
   // Sample the large fill source independently to darken occluded folds.
   const fill = studio.getObjectByName('Bounce') as THREE.DirectionalLight
   fill.castShadow = true
-  fill.intensity = 1.15
+  fill.intensity = 1.34
   fill.shadow.mapSize.setScalar(1024)
   fill.shadow.bias = -0.00015
   fill.shadow.normalBias = 0.002
   Object.assign(fill.shadow.camera, { left: -1.5, right: 1.5, top: 1.5, bottom: -1.5 })
   fill.shadow.camera.updateProjectionMatrix()
   studio.traverse(o => {
-    if (o instanceof THREE.HemisphereLight) o.intensity = 0.60
+    if (o instanceof THREE.HemisphereLight) o.intensity = 0.78
   })
   const key = studio.getObjectByName('Softbox') as THREE.DirectionalLight
-  const origin = key.position.clone()
+  const origin = facing.clone().multiplyScalar(-4).add(new THREE.Vector3(3*facing.z, 4, -3*facing.x))
+  const rim = new THREE.DirectionalLight('#fff3e5', 1.05)
+  rim.position.copy(facing).multiplyScalar(3).add(new THREE.Vector3(-2*facing.z, 3, 2*facing.x))
+  studio.add(rim)
   // Never share the live renderer's shadow targets.
   key.shadow = new THREE.DirectionalLight().shadow
   Object.assign(key.shadow.camera, { left: -1.45, right: 1.45, top: 1.5, bottom: -1.5, near: 0.1, far: 12 })
   key.shadow.camera.updateProjectionMatrix()
-  key.shadow.mapSize.setScalar(mobile ? 1024 : 2048)
+  key.shadow.mapSize.setScalar(mobile ? 768 : 1536)
   key.shadow.normalBias = 0.002
   key.shadow.bias = -0.0001
   key.shadow.radius = 2

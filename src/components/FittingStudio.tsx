@@ -1,3 +1,4 @@
+import { armRig, relax, fastener, type Rig } from './relaxedPose'
 import StudioAvatar from './StudioAvatar'
 import { renderPhoto } from './photoRender'
 import type { RootState } from '@react-three/fiber'
@@ -7,7 +8,8 @@ import { useProgress, OrbitControls, useGLTF } from '@react-three/drei'
 import * as THREE from 'three'
 import { clearanceMaterial, gapBands, fabric, weave } from './studioMaterials'
 
-function FittedGarmentModel({ modelPath, kind, customTexture, onReady, heat }: {
+function FittedGarmentModel({ modelPath, kind, customTexture, onReady, heat, rig }: {
+  rig: Rig | null
   heat: boolean
   kind: string
   modelPath: string
@@ -20,8 +22,17 @@ function FittedGarmentModel({ modelPath, kind, customTexture, onReady, heat }: {
   useEffect(() => () => relief?.dispose(), [relief])
   const garment = React.useMemo(() => {
     const clone = scene.clone(true)
+    const outer: THREE.Mesh[] = []
     clone.traverse(object => {
       if (object instanceof THREE.Mesh) {
+        if (rig) object.geometry = relax(object.geometry, rig)
+        if (!rig && !heat) {
+          // Keep custom attributes bound in inspection pose too.
+          object.geometry = object.geometry.clone()
+          object.geometry.setAttribute('cuff', new THREE.BufferAttribute(
+            new Float32Array(object.geometry.getAttribute('position').count), 1))
+        }
+        if (!heat && kind === 'jacket' && object.name.endsWith('001')) outer.push(object)
         object.castShadow = object.receiveShadow = true
         const finish = (source: THREE.Material) => heat && object.geometry.hasAttribute('_gap_mm')
           ? clearanceMaterial(kind) : fabric(source, kind, relief)
@@ -30,18 +41,21 @@ function FittedGarmentModel({ modelPath, kind, customTexture, onReady, heat }: {
           : finish(object.material)
       }
     })
+    for (const panel of outer) panel.add(fastener(panel.geometry))
     return clone
-  }, [scene, kind, relief, heat])
+  }, [scene, kind, relief, heat, rig])
 
   useEffect(() => {
     return () => {
       garment.traverse(object => {
         if (!(object instanceof THREE.Mesh)) return
+        if (!heat) object.geometry.dispose()
+        if (object instanceof THREE.InstancedMesh) object.dispose()
         const materials = Array.isArray(object.material) ? object.material : [object.material]
         materials.forEach(material => material.dispose())
       })
     }
-  }, [garment])
+  }, [garment, heat])
 
   useEffect(() => {
     if (!customTexture || heat) return
@@ -118,17 +132,31 @@ type Pose = { view: View }
 
 function CameraRig({ pose, height, width }: { pose: Pose, height: number, width: number }) {
   const controls = React.useRef<React.ComponentRef<typeof OrbitControls>>(null)
-  const { camera, size, invalidate } = useThree()
+  const { camera, size, invalidate, setDpr, viewport, gl } = useThree()
+  const quality = Math.min(viewport.initialDpr, 1.5)
+  useEffect(() => {
+    const element = gl.domElement
+    const moving = () => setDpr(Math.max(.6, quality * .62))
+    const restore = () => setDpr(quality)
+    element.addEventListener('pointerdown', moving)
+    window.addEventListener('pointerup', restore)
+    window.addEventListener('pointercancel', restore)
+    return () => {
+      element.removeEventListener('pointerdown', moving)
+      window.removeEventListener('pointerup', restore)
+      window.removeEventListener('pointercancel', restore)
+    }
+  }, [quality, gl, setDpr])
   React.useLayoutEffect(() => {
     if (!controls.current || !(camera instanceof THREE.PerspectiveCamera)) return
     const { view } = pose
     const detail = view === 'Detail'
     const aspect = size.width / size.height
     const portrait = view === 'Portrait'
-    const frame = portrait ? Math.max(0.614, 0.44 / aspect) * height : detail ? Math.max(0.49, 0.38 / aspect) * height
+    const frame = portrait ? Math.max(.75 * height, width * 1.12 / aspect) : detail ? Math.max(0.49, 0.38 / aspect) * height
       : Math.max(height * (size.height < 550 ? 1.46 : 1.24), width * 1.14 / aspect)
     const distance = frame / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)))
-    const y = portrait ? height * 0.249 : detail ? height * 0.177 : 0
+    const y = portrait ? height * 0.166 : detail ? height * 0.177 : 0
     controls.current.target.set(0, y, 0)
     camera.position.set(view === 'Side' ? distance : portrait ? distance * 0.18 : 0, y + height * (portrait ? 0.032 : 0.06),
       view === 'Side' ? 0 : view === 'Back' ? -distance : distance)
@@ -141,8 +169,21 @@ function CameraRig({ pose, height, width }: { pose: Pose, height: number, width:
 }
 
 function Model({ modelPath, garmentPath, customTexture, kind, onGarmentReady, onGarmentError,
-  tone, pose, heat }: StudioProps & { heat: boolean, tone: string, pose: Pose }) {
+  tone, pose, heat, relaxed }: StudioProps & { relaxed: boolean, heat: boolean, tone: string, pose: Pose }) {
   const { scene } = useGLTF(modelPath)
+  const rig = React.useMemo(() => relaxed && !heat ? armRig(scene) : null, [scene, relaxed, heat])
+  const avatar = React.useMemo(() => {
+    if (!rig) return scene
+    const copy = scene.clone(true)
+    const mesh = copy.getObjectByProperty('isMesh', true) as THREE.Mesh
+    const rest = mesh.geometry.getAttribute('position')
+    mesh.geometry = relax(mesh.geometry, rig)
+    mesh.geometry.setAttribute('restPosition', rest)
+    return copy
+  }, [scene, rig])
+  useEffect(() => () => {
+    if (avatar !== scene) (avatar.getObjectByProperty('isMesh', true) as THREE.Mesh).geometry.dispose()
+  }, [avatar, scene])
   const { offset, height, width } = React.useMemo(() => {
     const box = new THREE.Box3().setFromObject(scene, true)
     const size = box.getSize(new THREE.Vector3())
@@ -150,14 +191,14 @@ function Model({ modelPath, garmentPath, customTexture, kind, onGarmentReady, on
   }, [scene])
   return (
     <>
-      <CameraRig pose={pose} height={height} width={width} />
+      <CameraRig pose={pose} height={height} width={rig ? width * .78 : width} />
       {/* A single translation keeps both GLBs registered in world metres. */}
       <group position={offset}>
-        <StudioAvatar source={scene} tone={tone} height={height} />
+        <StudioAvatar source={avatar} tone={tone} height={height} />
         {garmentPath && (
           <GarmentLoadBoundary key={garmentPath} onError={() => onGarmentError(garmentPath)}>
             <Suspense fallback={null}>
-              <FittedGarmentModel heat={heat} modelPath={garmentPath} kind={kind}
+              <FittedGarmentModel rig={rig} heat={heat} modelPath={garmentPath} kind={kind}
                 customTexture={customTexture} onReady={onGarmentReady} />
             </Suspense>
           </GarmentLoadBoundary>
@@ -194,6 +235,7 @@ type Tools = {
 export default function FittingStudio({ expanded, onExpand, compare, original, stage, ...props }: StudioProps & Tools) {
   const [root, setRoot] = useState<RootState | null>(null)
   const loading = useProgress(state => state.active)
+  const [relaxed, setRelaxed] = useState(true)
   const [heat, setHeat] = useState(false)
   const [a, b, c] = gapBands(props.kind)
   const [tone, setTone] = useState(tones.Amber)
@@ -202,7 +244,7 @@ export default function FittingStudio({ expanded, onExpand, compare, original, s
   return (
     <section aria-label="3D fitting studio" className="relative min-h-0 min-w-0 flex-1"
       style={{ background: 'radial-gradient(ellipse at 48% 39%, #eeeae6, #ccc9ca 62%, #a9a7ae)' }}>
-      <Canvas onCreated={setRoot} camera={{ fov: 31, near: 0.03, far: 40 }} dpr={[1, 1.75]}
+      <Canvas onCreated={setRoot} camera={{ fov: 31, near: 0.03, far: 40 }} dpr={[1, 1.5]}
         frameloop="demand" shadows="percentage" gl={{ antialias: true }}>
         <hemisphereLight args={['#fffaf4', '#d7d4d2', 1.25]} />
         <directionalLight name="Softbox" castShadow position={[-3, 5, 4]} intensity={2.45} color="#fff4e9"
@@ -212,7 +254,7 @@ export default function FittingStudio({ expanded, onExpand, compare, original, s
         <directionalLight name="Bounce" position={[4, 1, 2]} color="#e2eeff" intensity={0.72} />
         <directionalLight position={[2, 3, -4]} color="#fff9f2" intensity={1.55} />
         <Suspense fallback={null}>
-          <Model heat={heat} {...props} tone={tone} pose={pose} />
+          <Model relaxed={relaxed} heat={heat} {...props} tone={tone} pose={pose} />
         </Suspense>
       </Canvas>
       <div className="absolute top-4 left-3 flex gap-1 text-xs font-semibold text-zinc-900">
@@ -236,6 +278,9 @@ export default function FittingStudio({ expanded, onExpand, compare, original, s
           <div><span className="text-blue-600">●</span> ≥{c} loose</div>
         </div>}
       </div>}
+      {props.garmentPath && !heat && <button type="button" aria-pressed={relaxed}
+        className="absolute bottom-16 left-3 rounded-full bg-white/90 text-zinc-900 text-xs font-semibold p-3 cursor-pointer"
+        onClick={() => setRelaxed(value => !value)}>{relaxed ? 'Fit pose' : 'Relax arms'}</button>}
       {(stage || loading) && <Progress label={stage ?? 'Loading model'} />}
       <div role="group" aria-label="Avatar tone"
         className="absolute top-4 right-2 flex gap-1 md:gap-2 rounded-full bg-white/80 p-2 shadow-sm">
@@ -254,7 +299,7 @@ export default function FittingStudio({ expanded, onExpand, compare, original, s
         ))}
       </div>
       {root && !heat && !stage && !loading && props.garmentPath && (
-        <PhotoMode key={[props.garmentPath, tone, original, expanded].join(':')} root={root} kind={props.kind} />
+        <PhotoMode key={[props.garmentPath, tone, original, expanded, relaxed].join(':')} root={root} kind={props.kind} />
       )}
     </section>
   )
