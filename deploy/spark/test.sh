@@ -33,7 +33,7 @@ ready() {
 ready
 docker run --rm vestora-build python -m unittest backend.tests.test_preview_storage
 # Catch partial frontend updates that would silently fall back to the plain body.
-for asset in details.json skin.webp eyes.webp brows.webp lashes.webp hair.webp shoes.webp; do
+for asset in details.json skin.webp eyes.webp brows.webp lashes.webp hair.webp hair-normal.webp shoes.webp; do
   test -s "$volume/app/dist/studio/$asset"
   curl -fsS -u "preview:$VESTORA_PASSWORD" "http://127.0.0.1:8080/studio/$asset" |
     cmp - "$volume/app/dist/studio/$asset"

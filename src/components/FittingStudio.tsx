@@ -1,6 +1,6 @@
-import { armRig, relax, fastener, type Rig } from './relaxedPose'
+import { armRig, relax, hemWall, fastener, type Rig } from './relaxedPose'
 import StudioAvatar from './StudioAvatar'
-import { renderPhoto } from './photoRender'
+import { lighting, renderPhoto, type LightPreset } from './photoRender'
 import type { RootState } from '@react-three/fiber'
 import React, { Suspense, useState, useEffect } from 'react'
 import { Canvas, useThree } from '@react-three/fiber'
@@ -23,8 +23,10 @@ function FittedGarmentModel({ modelPath, kind, customTexture, onReady, heat, rig
   const garment = React.useMemo(() => {
     const clone = scene.clone(true)
     const outer: THREE.Mesh[] = []
+    const panels: THREE.Mesh[] = []
     clone.traverse(object => {
       if (object instanceof THREE.Mesh) {
+        if (!heat) panels.push(object)
         if (rig) object.geometry = relax(object.geometry, rig)
         if (!rig && !heat) {
           // Keep custom attributes bound in inspection pose too.
@@ -41,7 +43,19 @@ function FittedGarmentModel({ modelPath, kind, customTexture, onReady, heat, rig
           : finish(object.material)
       }
     })
-    for (const panel of outer) panel.add(fastener(panel.geometry))
+    for (const panel of panels) {
+      const edge = hemWall(panel.geometry, kind === 'shirt' ? .0008 : kind === 'hoodie' ? .0024 : .0016)
+      if (!edge) continue
+      const base = Array.isArray(panel.material) ? panel.material[0] : panel.material
+      if (!(base instanceof THREE.MeshStandardMaterial)) { edge.dispose(); continue }
+      const binding = new THREE.MeshStandardMaterial({
+        color: base.color.clone().multiplyScalar(.72), roughness: .87, side: THREE.DoubleSide,
+      })
+      const hem = new THREE.Mesh(edge, binding)
+      hem.name = 'Hem'
+      panel.add(hem)
+    }
+    for (const panel of outer) panel.add(fastener(panel.geometry, rig))
     return clone
   }, [scene, kind, relief, heat, rig])
 
@@ -71,7 +85,7 @@ function FittedGarmentModel({ modelPath, kind, customTexture, onReady, heat, rig
         if (!(object instanceof THREE.Mesh)) return
         const materials = Array.isArray(object.material) ? object.material : [object.material]
         materials.forEach(material => {
-          if (!(material instanceof THREE.MeshStandardMaterial)) return
+          if (object.name === 'Hem' || object instanceof THREE.InstancedMesh || !(material instanceof THREE.MeshStandardMaterial)) return
           restored.push({ material, map: material.map })
           material.map = loaded
           material.needsUpdate = true
@@ -136,13 +150,16 @@ function CameraRig({ pose, height, width }: { pose: Pose, height: number, width:
   const quality = Math.min(viewport.initialDpr, 1.5)
   useEffect(() => {
     const element = gl.domElement
-    const moving = () => setDpr(Math.max(.6, quality * .62))
-    const restore = () => setDpr(quality)
+    const moving = () => { gl.shadowMap.autoUpdate = false; setDpr(Math.max(.5, quality * .56)) }
+    const restore = () => { gl.shadowMap.autoUpdate = true; setDpr(quality) }
     element.addEventListener('pointerdown', moving)
+    window.addEventListener('blur', restore)
     window.addEventListener('pointerup', restore)
     window.addEventListener('pointercancel', restore)
     return () => {
       element.removeEventListener('pointerdown', moving)
+      gl.shadowMap.autoUpdate = true
+      window.removeEventListener('blur', restore)
       window.removeEventListener('pointerup', restore)
       window.removeEventListener('pointercancel', restore)
     }
@@ -244,7 +261,7 @@ export default function FittingStudio({ expanded, onExpand, compare, original, s
   return (
     <section aria-label="3D fitting studio" className="relative min-h-0 min-w-0 flex-1"
       style={{ background: 'radial-gradient(ellipse at 48% 39%, #eeeae6, #ccc9ca 62%, #a9a7ae)' }}>
-      <Canvas onCreated={setRoot} camera={{ fov: 31, near: 0.03, far: 40 }} dpr={[1, 1.5]}
+      <Canvas onCreated={setRoot} camera={{ fov: 24, near: 0.03, far: 40 }} dpr={[1, 1.5]}
         frameloop="demand" shadows="percentage" gl={{ antialias: true }}>
         <hemisphereLight args={['#fffaf4', '#d7d4d2', 1.25]} />
         <directionalLight name="Softbox" castShadow position={[-3, 5, 4]} intensity={2.45} color="#fff4e9"
@@ -306,17 +323,32 @@ export default function FittingStudio({ expanded, onExpand, compare, original, s
 }
 
 function PhotoMode({ root, kind }: { root: RootState, kind: string }) {
+  const [preset, setPreset] = useState<LightPreset>('Studio')
+  const [ultra, setUltra] = useState(false)
   const [photo, setPhoto] = useState(false)
   return photo
-    ? <PhotoPanel root={root} kind={kind} close={() => setPhoto(false)} />
-    : <button type="button" onClick={() => setPhoto(true)}
-      className="absolute right-3 top-18 cursor-pointer rounded-full bg-zinc-900 px-4 py-2 text-xs font-semibold text-white shadow-sm">
+    ? <PhotoPanel preset={preset} ultra={ultra} root={root} kind={kind} close={() => setPhoto(false)} />
+    : <div className="absolute right-3 top-18 flex flex-col items-end gap-1 text-xs text-zinc-900">
+      <button type="button" onClick={() => setPhoto(true)}
+      className="cursor-pointer rounded-full bg-zinc-900 px-4 py-2 text-xs font-semibold text-white shadow-sm">
       Photo render
-    </button>
+      </button>
+      <select aria-label="Photo lighting" className="rounded-full bg-white/95 p-2"
+        value={preset} onChange={e => setPreset(e.target.value as LightPreset)}>
+        {Object.keys(lighting).map(name => <option key={name}>{name}</option>)}
+      </select>
+      {root.gl.capabilities.maxTextureSize >= 4096 && root.gl.domElement.clientWidth >= 640 &&
+        <label className="flex gap-1 rounded-full bg-white/95 px-3 py-2" title="High memory usage, slower export">
+          <input type="checkbox" checked={ultra} onChange={e => setUltra(e.target.checked)} /> 4K
+        </label>}
+    </div>
 }
 
-function PhotoPanel({ root, kind, close }: { root: RootState, kind: string, close: () => void }) {
+function PhotoPanel({ root, kind, close, preset, ultra }: { preset: LightPreset, ultra: boolean, root: RootState, kind: string, close: () => void }) {
   const [progress, setProgress] = useState(0)
+  const [reference, setReference] = useState('')
+  const [opacity, setOpacity] = useState(50)
+  useEffect(() => () => { if (reference) URL.revokeObjectURL(reference) }, [reference])
   const [url, setUrl] = useState('')
   const [error, setError] = useState('')
   useEffect(() => {
@@ -324,7 +356,7 @@ function PhotoPanel({ root, kind, close }: { root: RootState, kind: string, clos
     let src = ''
     const camera = root.camera
     if (!(camera instanceof THREE.PerspectiveCamera)) return
-    renderPhoto({ renderer: root.gl, scene: root.scene, camera, signal: control.signal, progress: setProgress })
+    renderPhoto({ preset, ultra, renderer: root.gl, scene: root.scene, camera, signal: control.signal, progress: setProgress })
       .then(blob => {
         if (control.signal.aborted) return
         src = URL.createObjectURL(blob)
@@ -336,7 +368,7 @@ function PhotoPanel({ root, kind, close }: { root: RootState, kind: string, clos
       control.abort()
       if (src) URL.revokeObjectURL(src)
     }
-  }, [root])
+  }, [root, preset, ultra])
   return <section aria-label="Photo studio" className="absolute inset-0 z-10 bg-[#e6e3dd] text-zinc-900 grid place-items-center">
     {url ? <img src={url} className="absolute inset-0 size-full object-contain" alt="Studio render of the fitted garment" />
       : error ? <p role="alert" className="px-6 text-sm">{error}</p>
@@ -344,6 +376,21 @@ function PhotoPanel({ root, kind, close }: { root: RootState, kind: string, clos
         <p className="font-semibold">Rendering on this device · {progress}%</p>
         <progress className="mt-3 accent-zinc-800" value={progress} max={100} />
       </div>}
+    {url && reference && <img src={reference} style={{ opacity: opacity/100 }}
+      className="absolute inset-0 size-full object-contain" alt="Local reference" />}
+    {url && <div className="absolute bottom-4 flex flex-wrap items-center justify-center gap-3 bg-white rounded-xl px-3 py-2 text-xs">
+      <label className="cursor-pointer">Compare photo · local only
+        <input type="file" className="sr-only" accept="image/png,image/jpeg,image/webp" onChange={event => {
+          const file = event.target.files?.[0]
+          if (file) setReference(URL.createObjectURL(file))
+          event.target.value = ''
+        }}/>
+      </label>
+      {reference && <>
+        <input type="range" aria-label="Reference opacity" value={opacity} onChange={e => setOpacity(+e.target.value)}/>
+        <button onClick={() => setReference('')}>Remove</button>
+      </>}
+    </div>}
     <button onClick={close} className="absolute left-3 top-4 cursor-pointer rounded-full bg-white px-4 py-3 text-xs font-semibold">
       {url || error ? 'Interactive 3D' : 'Cancel'}
     </button>

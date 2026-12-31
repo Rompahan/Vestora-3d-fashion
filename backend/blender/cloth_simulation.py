@@ -14,9 +14,9 @@ MAX_MOVE_METRES = 0.08
 # Profiles are starting points for visual drape; measured fabric properties
 # can replace these values when physical samples are available.
 FABRICS = {
-    "shirt": {"mass": 0.18, "tension": 16.0, "compression": 16.0, "shear": 8.0, "bending": 0.5},
-    "hoodie": {"mass": 0.32, "tension": 25.0, "compression": 25.0, "shear": 12.0, "bending": 1.5},
-    "jacket": {"mass": 0.45, "tension": 38.0, "compression": 38.0, "shear": 18.0, "bending": 3.0},
+    "shirt": {"air": 2.4, "bend_damping": 0.45, "friction": 4, "mass": 0.18, "tension": 16.0, "compression": 16.0, "shear": 8.0, "bending": 0.5},
+    "hoodie": {"air": 3.6, "bend_damping": 0.8, "friction": 7, "mass": 0.32, "tension": 25.0, "compression": 25.0, "shear": 12.0, "bending": 1.5},
+    "jacket": {"air": 3.2, "bend_damping": 1.2, "friction": 6, "mass": 0.45, "tension": 38.0, "compression": 38.0, "shear": 18.0, "bending": 3.0},
 }
 
 
@@ -141,7 +141,9 @@ def run_cloth(proxy, body, garment_id, landmarks):
     settings.compression_stiffness = fabric["compression"]
     settings.shear_stiffness = fabric["shear"]
     settings.bending_stiffness = fabric["bending"]
-    settings.air_damping = 3.0
+    settings.air_damping = fabric["air"]
+    settings.bending_damping = fabric["bend_damping"]
+    body.collision.cloth_friction = fabric["friction"]
     settings.vertex_group_mass = pins.name
     settings.pin_stiffness = 1.0
     cloth.collision_settings.use_collision = True
@@ -230,6 +232,7 @@ def cloth_displacements(body, garments, garment_id, landmarks):
             displacements[obj] = offsets
         return displacements, {
             "frames": FRAME_COUNT,
+            "fabric_profile": garment_id,
             "proxy_vertices": len(rest),
             "proxy_faces": len(triangles),
         }

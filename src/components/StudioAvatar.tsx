@@ -58,15 +58,15 @@ export default function StudioAvatar(props: AvatarProps) {
 }
 
 const accessories = ['eyes', 'hair', 'shoes', 'brows', 'lashes']
-const urls = ['skin', ...accessories].map(name => '/studio/' + name + '.webp')
+const urls = ['skin', ...accessories, 'hair-normal'].map(name => '/studio/' + name + '.webp')
 
 function TexturedAvatar({ source, tone, height }: AvatarProps) {
   const file = useLoader(THREE.FileLoader, '/studio/details.json')
-  const details = useMemo(() => JSON.parse(String(file)) as Record<string, Attachment>, [file])
+  const details = useMemo(() => JSON.parse(String(file)) as Record<string, Attachment> & { portrait: number[] }, [file])
   const textures = useLoader(THREE.TextureLoader, urls)
   const maps = useMemo(() => textures.map((source, i) => {
     const map = source.clone()
-    map.colorSpace = THREE.SRGBColorSpace
+    map.colorSpace = i === urls.length - 1 ? THREE.NoColorSpace : THREE.SRGBColorSpace
     map.anisotropy = 4
     // Body UVs are glTF, accessory UVs follow the original OBJ convention.
     map.flipY = i !== 0
@@ -76,27 +76,41 @@ function TexturedAvatar({ source, tone, height }: AvatarProps) {
   const model = useMemo(() => {
     const body = source.clone(true)
     const mesh = body.getObjectByProperty('isMesh', true) as THREE.Mesh
-    const position = mesh.geometry.getAttribute('position')
+    let position = mesh.geometry.getAttribute('position')
     const skin = mannequin(tone, height)
     const owned: THREE.Material[] = [skin]
     const extra: THREE.BufferGeometry[] = []
     mesh.castShadow = mesh.receiveShadow = true
     mesh.material = skin
     if (position.count === 14517 && mesh.geometry.hasAttribute('uv')) {
-      const head = refineHead(mesh.geometry, height)
+      // New identity is bound to MPFB indices, including vertices split at UV seams.
+      const portrait = mesh.geometry.clone()
+      position = portrait.getAttribute('position')
+      const scale = height / 1.74977 / 100000
+      const delta = details.portrait
+      for (let i = 0; i < delta.length; i += 4) {
+        const k = delta[i]
+        position.setXYZ(k, position.getX(k) + delta[i + 1] * scale,
+          position.getY(k) + delta[i + 2] * scale, position.getZ(k) + delta[i + 3] * scale)
+      }
+      portrait.computeVertexNormals()
+      const head = refineHead(portrait, height)
+      if (head !== portrait) portrait.dispose()
       if (head !== mesh.geometry) extra.push(head)
       mesh.geometry = head
       skin.map = maps[0]
-      skin.color.set(tone === '#e6b89a' ? '#ffffff' : tone === '#bb805f' ? '#e9c9af' : '#99644c')
+      skin.color.set(tone === '#e6b89a' ? '#ffffff' : tone === '#bb805f' ? '#f7d8c0' : '#99644c')
       for (const [i, name] of accessories.entries()) {
         const geometry = attach(position, details[name], height / 1.74977)
         const material = new THREE.MeshStandardMaterial({
-          map: maps[i + 1], roughness: [0.12, 0.58, 0.8, 0.84, 0.8][i],
+          map: maps[i + 1], roughness: [0.09, 0.64, 0.8, 0.84, 0.8][i],
           side: THREE.DoubleSide, alphaTest: name === 'hair' ? 0.28 : 0.05,
           transparent: name === 'brows' || name === 'lashes',
           depthWrite: name !== 'brows' && name !== 'lashes',
         })
         if (name === 'hair') {
+          material.normalMap = maps[maps.length - 1]
+          material.normalScale.set(.56, .56)
           material.alphaToCoverage = true
           material.onBeforeCompile = shader => {
             shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>', `

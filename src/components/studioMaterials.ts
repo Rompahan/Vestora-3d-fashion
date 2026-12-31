@@ -26,8 +26,12 @@ export function mannequin(tone: string, height: number) {
         float trim = smoothstep(0.054-edge, 0.054+edge, p.y);
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.031, 0.036, 0.051) * (1.0 - 0.35*trim), band);
       `).replace('#include <opaque_fragment>', `
+        // Approximate warm scatter at grazing angles, preserve the base layer.
+        float skinMask = 1. - band;
         float wrap = pow(1. - clamp(dot(normal,normalize(vViewPosition)),0.,1.), 2.);
-        outgoingLight += diffuseColor.rgb * vec3(.22,.106,.075) * wrap;
+        outgoingLight += diffuseColor.rgb * vec3(.30,.125,.075) * wrap * skinMask;
+        outgoingLight += skinMask * diffuseColor.rgb * vec3(.085,.033,.025)
+          * max(0., dot(normal,normalize(vec3(-.35,.42,.65))) + .24);
         #include <opaque_fragment>
       `)
   }
@@ -72,7 +76,8 @@ export function fabric(source: THREE.Material, kind: string, relief: THREE.Textu
   const fleece = kind === 'hoodie'
   material.sheen = fleece ? 0.25 : kind === 'jacket' ? 0.22 : 0.12
   material.sheenColor.copy(source.color).lerp(new THREE.Color(1, 1, 1), 0.2)
-  material.sheenRoughness = fleece ? 0.9 : 0.68
+  material.sheenRoughness = fleece ? .94 : kind === 'jacket' ? .73 : .83
+  material.specularIntensity = fleece ? .26 : kind === 'jacket' ? .54 : .38
   if (!source.roughnessMap) material.roughness = fleece ? 0.94 : 0.81
   if (!source.normalMap && relief) {
     material.normalMap = relief
@@ -80,11 +85,12 @@ export function fabric(source: THREE.Material, kind: string, relief: THREE.Textu
   }
   // Follow the panel boundaries and UV splits authored into the fitted mesh.
   material.onBeforeCompile = shader => {
+    shader.uniforms.suede = { value: kind === 'jacket' ? 1 : 0 }
     shader.uniforms.nap = { value: fleece ? 0.24 : kind === 'shirt' ? 0.13 : 0.18 }
     shader.uniforms.stitchPitch = { value: fleece ? 0.006 : 0.004 }
     shader.vertexShader = 'attribute float _trim; attribute float cuff; varying float wristBand; varying float binding; varying vec3 panel;\n' +
       shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n wristBand = cuff; binding = _trim; panel = position;')
-    shader.fragmentShader = 'varying float wristBand; varying float binding; varying vec3 panel; uniform float stitchPitch; uniform float nap;\n' +
+    shader.fragmentShader = 'varying float wristBand; varying float binding; varying vec3 panel; uniform float suede; uniform float stitchPitch; uniform float nap;\n' +
       shader.fragmentShader.replace('#include <color_fragment>', `
         #include <color_fragment>
         // Subtle dye variation stays attached to the material at every angle.
@@ -95,6 +101,10 @@ export function fabric(source: THREE.Material, kind: string, relief: THREE.Textu
         cell += dot(cell, cell.yzx + 33.33);
         float fleck = fract((cell.x + cell.y) * cell.z);
         diffuseColor.rgb *= 1. + nap * coverage * (fleck - .5);
+        // Brushed nap and warp direction at millimetre scale.
+        float yarn = (panel.y + .001 * sin(panel.x * 660.)) * 3300.;
+        float visibility = 1. - smoothstep(.7, 3., fwidth(yarn));
+        diffuseColor.rgb *= 1. + .075 * visibility * sin(yarn) * (1. - suede);
         float edge = smoothstep(.55, .95, binding);
         float piping = smoothstep(.42, .64, binding) * (1. - smoothstep(.64, .85, binding));
         // Fade fine stitching below pixel resolution.
@@ -108,6 +118,10 @@ export function fabric(source: THREE.Material, kind: string, relief: THREE.Textu
         diffuseColor.rgb *= 1. + wristBand * (.11 * rib - .055);
         float catchLight = cos(phase * 3.14159);
         diffuseColor.rgb *= 1. + edge * detail * .12 * catchLight;
+      `).replace('#include <opaque_fragment>', `
+        float grazing = pow(1. - clamp(dot(normal,normalize(vViewPosition)),0.,1.), 3.);
+        outgoingLight += diffuseColor.rgb * suede * grazing * .29;
+        #include <opaque_fragment>
       `)
   }
   return material

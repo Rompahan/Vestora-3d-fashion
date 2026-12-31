@@ -52,7 +52,7 @@ def admit(root, db, kind, payload, active, job_id):
     # Called inside the same BEGIN IMMEDIATE as the queue insert. Only reuse
     # completed jobs from this geometry revision, including after a restart.
     db.execute("CREATE TABLE IF NOT EXISTS preview_cache (job TEXT PRIMARY KEY, revision TEXT)")
-    revision = "mpfb-fit-v12"
+    revision = "mpfb-fit-v13"
     rows = db.execute("""SELECT id, result FROM jobs JOIN preview_cache ON job=id
         WHERE revision=? AND kind=? AND payload=? AND status='succeeded'
         ORDER BY created_at DESC""", (revision, kind, json.dumps(payload, allow_nan=False)))
