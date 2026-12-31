@@ -4,10 +4,10 @@
 
 ## Требования к серверу
 
-- Linux x86_64 (например Ubuntu LTS), Docker Engine и Compose v2.
+- Linux x86_64 или ARM64 (например Ubuntu LTS), Docker Engine и Compose v2.
 - Начальная конфигурация для тестирования: 4 vCPU, 8 ГБ RAM, 40 ГБ и более дискового пространства. Фактическую производительность и расход диска измеряем при нагрузочном тесте. GPU не требуется для текущего сценария Blender.
 - Для HTTPS: домен с A/AAAA-записью на сервер и доступные порты TCP 80 и 443. UDP 443 опционален для HTTP/3. Backend слушает интерфейс loopback на хосте; внешний трафик проходит через Caddy.
-- Dockerfile загружает Blender 4.5.13 и MPFB 2.0.18 из официальных источников и сверяет SHA256. Сборка автоматически включает MPFB в отдельном профиле Blender внутри контейнера.
+- Для x86_64 образ использует Blender 4.5.13 из официального архива, для ARM64 — пакет Blender 4.3.2 из Debian Trixie. Сборка проверяет SHA256 архива x86_64 и расширения MPFB 2.0.18. Сборка автоматически включает MPFB в отдельном профиле Blender внутри контейнера.
 
 ## Локальный запуск образа
 
@@ -15,7 +15,16 @@
 docker compose up --build -d --wait
 ```
 
-Frontend и Backend доступны по одному адресу `http://127.0.0.1:8080/app`. На ARM-машине Docker должен поддерживать эмуляцию Linux amd64. Изменить локальный порт можно через `VESTORA_PORT`.
+Frontend и Backend доступны по одному адресу `http://127.0.0.1:8080/app`. На ARM64 выполните `VESTORA_PLATFORM=linux/arm64 docker compose up --build -d --wait` для нативного запуска. Изменить локальный порт можно через `VESTORA_PORT`.
+
+## Oracle Cloud Always Free на ARM64
+
+1. В домашнем регионе проверьте [квоты Always Free](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm) и уже занятые ресурсы. Выберите VM.Standard.A1.Flex, Ubuntu 24.04 LTS ARM64, 2 OCPU, 12 ГБ RAM и загрузочный диск 50 ГБ при наличии свободной квоты. Используйте только Always Free с нулевой стоимостью, без платных опций и временных кредитов. При отсутствии ёмкости попробуйте другую зону доступности в том же регионе или повторите позже.
+2. Добавьте публичный SSH-ключ. Разрешите TCP 22 только со своего IP, TCP 80 и 443 для Caddy в правилах сети OCI и на хосте. Оставьте 8080 закрытым для внешнего трафика. Создайте A-запись поддомена на публичный IPv4 машины. Добавляйте AAAA только при рабочем IPv6.
+3. Проверьте `uname -m` (ожидается `aarch64`). В инструкции ниже задайте `VESTORA_PLATFORM=linux/arm64` в `.env.deploy` до запуска Compose. На этой архитектуре Blender работает без эмуляции.
+4. После запуска проверьте локальный сценарий и внешний доступ. Команда `curl -sS -o /dev/null -w '%{http_code}' https://YOUR_DOMAIN/app` должна вернуть 401. Повторите с `-u preview` для интерактивного ввода пароля и проверьте ответ 200. Замените YOUR_DOMAIN и имя пользователя своими значениями.
+
+Oracle может освободить простаивающую VM. Храните закрытую резервную копию вне VPS.
 
 ## Запуск на VPS
 
@@ -68,7 +77,7 @@ docker compose --env-file .env.deploy -f compose.yaml -f compose.prod.yaml up --
 
 ```bash
 docker compose --env-file .env.deploy stop app
-docker compose --env-file .env.deploy run --rm --no-deps --entrypoint tar app -C /data -czf - generated generated_records > vestora-backup.tar.gz
+docker compose --env-file .env.deploy run -T --rm --no-deps --entrypoint tar app -C /data -czf - generated generated_records > vestora-backup.tar.gz
 docker compose --env-file .env.deploy -f compose.yaml -f compose.prod.yaml up -d --wait
 ```
 
