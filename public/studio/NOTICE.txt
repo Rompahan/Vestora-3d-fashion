@@ -5,13 +5,17 @@ https://files.makehumancommunity.org/asset_packs/makehuman_system_assets/makehum
 CC0 1.0 Universal — https://creativecommons.org/publicdomain/zero/1.0/
 Original authors include Data Collection AB, Joel Palmius and Jonas Hauquier.
 
-skin.webp: young_caucasian_male2
-eyes.webp: brown_eye
-hair.webp: short01
+skin.webp: middleage_caucasian_male
+eyes.webp: brownlight_eye
+hair.webp and hair-normal.webp: short02
 brows.webp: eyebrow002
 lashes.webp: eyelashes01
 shoes.webp: shoes05
 Textures were converted to WebP. details.json contains derived triangles, UVs
-and three-point anchors for high-poly eyes, short01, eyebrow002, eyelashes01
+and three-point anchors for high-poly eyes, short02, eyebrow002, eyelashes01
 and shoes05 on the neutral Vestora avatar (MPFB hm08, 14,517 glTF vertices).
 Offset units are 0.01 mm. UV units are 1/65535. Geometry is for display only.
+
+Portrait offsets use MPFB core targets (CC0), with authored weights for chin,
+cheeks, nose, lip and bilateral asymmetry. Each tuple is a vertex index and
+three offsets in 0.01 mm. https://static.makehumancommunity.org/mpfb/faq/is_it_really_free.html

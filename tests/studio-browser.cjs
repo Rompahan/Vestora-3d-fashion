@@ -38,6 +38,16 @@ async function run() {
       assert.ok(bytes.length > 30000, 'Unexpectedly small render')
       assert.equal(jobs, count, 'Rendering submitted a new Blender job')
       console.log(name, Date.now() - start, 'ms', bytes.length, 'bytes')
+      if (size === 3840) {
+        const quadrants = await page.locator('img[alt="Studio render of the fitted garment"]').evaluate(async img => {
+          await img.decode()
+          const ctx = document.createElement('canvas').getContext('2d')
+          ctx.drawImage(img, 0, 0, 20, 20)
+          return [[2,2],[17,2],[2,17],[17,17]].map(([x,y]) =>
+            Array.from(ctx.getImageData(x,y,1,1).data).slice(0,3).some(c=>c>10))
+        })
+        assert.ok(quadrants.every(Boolean), 'Missing 4K tile')
+      }
       await click('Interactive 3D')
     }
     for (const name of ['T-shirt', 'Hoodie', 'Jacket']) {
@@ -46,6 +56,8 @@ async function run() {
       await click('Fit pose')
       await click('Relax arms')
       await click('Portrait')
+      await page.getByLabel('Photo lighting').selectOption(
+        {'T-shirt':'Studio', Hoodie:'Daylight', Jacket:'Editorial'}[name])
       await snapshot(name, 1600)
       await click('Fit map')
       await page.getByText('Body gap · mm').waitFor()
@@ -54,6 +66,9 @@ async function run() {
     }
     await click('Photo render')
     await click('Cancel')
+    await page.getByLabel('4K').check()
+    await snapshot('large', 3840)
+    await page.getByLabel('4K').uncheck()
     await click('Front')
     await page.setViewportSize({ width: 390, height: 844 })
     await click('Full screen')
