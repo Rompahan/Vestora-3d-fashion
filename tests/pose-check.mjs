@@ -24,6 +24,7 @@ function meshes(file) {
     return doc.meshes[node.mesh].primitives.map(p => {
       const g = new THREE.BufferGeometry()
       g.setAttribute('position',attribute(p.attributes.POSITION))
+      if (p.attributes._GAP_MM !== undefined) g.setAttribute('gap',attribute(p.attributes._GAP_MM))
       g.setIndex(attribute(p.indices))
       const mesh = new THREE.Mesh(g)
       mesh.userData = node.extras || {}
@@ -41,7 +42,21 @@ try {
     for (const kind of ['shirt','hoodie','jacket']) {
       let hits = 0
       const parts = []
+      const zones = { sleeve: [], neckline: [], hem: [] }
       for (const panel of meshes('garments/'+size+'_'+kind+'_cloth')) {
+        // Measure the original drape. A visual pose does not recompute gaps.
+        const geo = panel.geometry
+        geo.computeBoundingBox()
+        const {min,max} = geo.boundingBox
+        const {position,gap} = geo.attributes
+        for (let i = 0; i < position.count; i++) {
+          const x = Math.abs(position.getX(i)), y = position.getY(i)
+          const clearance = gap.getX(i)
+          if (!Number.isFinite(clearance) || clearance < 0) throw Error('Invalid gap')
+          if (x > .91 * Math.max(max.x,-min.x) && max.x > .30) zones.sleeve.push(clearance)
+          if (x < .09 && y > max.y-.06) zones.neckline.push(clearance)
+          if (x < .17 && y < min.y+.04) zones.hem.push(clearance)
+        }
         const posed = relax(panel.geometry,rig)
         parts.push([Array.from(posed.attributes.position.array),Array.from(posed.index.array)])
         tree.bvhcast(new MeshBVH(posed),new THREE.Matrix4(),{
@@ -49,7 +64,15 @@ try {
         })
       }
       writeFileSync(join(folder,size+'_'+kind+'.json'),JSON.stringify(parts))
-      console.log(size,kind,hits)
+      const medians = {}
+      for (const [zone,values] of Object.entries(zones)) {
+        if (!values.length) throw Error('Missing samples for '+size+' '+kind+' '+zone)
+        values.sort((a,b)=>a-b)
+        const mm = values[Math.floor(values.length/2)]
+        medians[zone] = Math.round(mm)
+        if (mm > (zone === 'sleeve' ? 65 : 130)) throw Error('Excessive gap '+zone+' '+mm)
+      }
+      console.log(size,kind,hits,medians)
       if (hits) process.exitCode=1
     }
   }

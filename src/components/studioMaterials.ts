@@ -2,7 +2,7 @@ import * as THREE from 'three'
 
 // Render-only mannequin finish. The body and garment stay in metre coordinates.
 export function mannequin(tone: string, height: number) {
-  const material = new THREE.MeshStandardMaterial({ color: tone, roughness: 0.54 })
+  const material = new THREE.MeshStandardMaterial({ color: tone, roughness: 0.65 })
   material.onBeforeCompile = shader => {
     shader.uniforms.bodyHeight = { value: height }
     shader.vertexShader = 'attribute vec3 restPosition; varying vec3 studioPosition;\n' + shader.vertexShader.replace(
@@ -29,8 +29,8 @@ export function mannequin(tone: string, height: number) {
         // Approximate warm scatter at grazing angles, preserve the base layer.
         float skinMask = 1. - band;
         float wrap = pow(1. - clamp(dot(normal,normalize(vViewPosition)),0.,1.), 2.);
-        outgoingLight += diffuseColor.rgb * vec3(.30,.125,.075) * wrap * skinMask;
-        outgoingLight += skinMask * diffuseColor.rgb * vec3(.085,.033,.025)
+        outgoingLight += diffuseColor.rgb * vec3(.19,.09,.06) * wrap * skinMask;
+        outgoingLight += skinMask * diffuseColor.rgb * vec3(.056,.025,.019)
           * max(0., dot(normal,normalize(vec3(-.35,.42,.65))) + .24);
         #include <opaque_fragment>
       `)
@@ -86,7 +86,7 @@ export function fabric(source: THREE.Material, kind: string, relief: THREE.Textu
   // Follow the panel boundaries and UV splits authored into the fitted mesh.
   material.onBeforeCompile = shader => {
     shader.uniforms.suede = { value: kind === 'jacket' ? 1 : 0 }
-    shader.uniforms.nap = { value: fleece ? 0.24 : kind === 'shirt' ? 0.13 : 0.18 }
+    shader.uniforms.nap = { value: fleece ? 0.35 : kind === 'shirt' ? 0.13 : 0.18 }
     shader.uniforms.stitchPitch = { value: fleece ? 0.006 : 0.004 }
     shader.vertexShader = 'attribute float _trim; attribute float cuff; varying float wristBand; varying float binding; varying vec3 panel;\n' +
       shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n wristBand = cuff; binding = _trim; panel = position;')
@@ -115,7 +115,7 @@ export function fabric(source: THREE.Material, kind: string, relief: THREE.Textu
         // Raised channels around the knitted wrist, faded below pixel size.
         float ridge = atan(panel.z, abs(panel.x)) * 470.;
         float rib = cos(ridge) * (1. - smoothstep(.8, 3., fwidth(ridge)));
-        diffuseColor.rgb *= 1. + wristBand * (.11 * rib - .055);
+        diffuseColor.rgb *= 1. + wristBand * (.175 * rib - .09);
         float catchLight = cos(phase * 3.14159);
         diffuseColor.rgb *= 1. + edge * detail * .12 * catchLight;
       `).replace('#include <opaque_fragment>', `

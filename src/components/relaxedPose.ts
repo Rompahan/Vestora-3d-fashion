@@ -43,7 +43,7 @@ export function relax(source: THREE.BufferGeometry, rig: Rig) {
     // Never influence legs, hips or footwear, even on broad bodies.
     const weight = smooth(y / s[2], .48, .61) * smooth(dx / span, -.12, .23)
     if (!weight) continue
-    const bend = (sign > 0 ? .23 : .27) * smooth((Math.abs(x) - Math.abs(e[0])) / span, -.16, .31)
+    const bend = (sign > 0 ? .13 : .15) * smooth((Math.abs(x) - Math.abs(e[0])) / span, -.16, .31)
     const depth = z + e[1]
     const wrist = Math.hypot(dx - Math.abs(e[0] - s[0]), y - e[2], depth)
     cuffs[i] = smooth(wrist / span, .78, .88) * smooth(dx / span, .84, 1.03)
@@ -58,7 +58,7 @@ export function relax(source: THREE.BufferGeometry, rig: Rig) {
       * (1 - smooth((y - s[2]) / span, -.04, .14))
     const curl = smooth(wrist / span, 1.42, 1.62) * smooth(dx / span, .97, 1.19)
     const c = Math.cos(angle), a = Math.sin(angle)
-    p.setXYZ(i, s[0] + sign * (dx * c + (h - s[2]) * a - curl * span * .056),
+    p.setXYZ(i, s[0] + sign * (dx * c + (h - s[2]) * a - curl * span * .087),
       s[2] + (h - s[2]) * c - dx * a, depth * Math.cos(bend) + (y - e[2]) * Math.sin(bend) - e[1])
   }
   // Shift the pelvis over the supporting leg, keep both soles stationary.
@@ -68,9 +68,12 @@ export function relax(source: THREE.BufferGeometry, rig: Rig) {
   for (let i = 0; i < p.count; i++) {
     const x = p.getX(i), y = p.getY(i), z = p.getZ(i)
     const level = y / shoulder
+    // Distal hand vertices share a rigid offset, independent of finger spacing.
+    const lean = smooth(level, .55, 1) * (1 - cuffs[i])
+    const drop = .012 * shoulder * smooth(Math.abs(x) / shoulder, .055, .16) * lean
     const yaw = -.105 * smooth(level, 1.095, 1.16)
     p.setXYZ(i, x * Math.cos(yaw) + (z-centre) * Math.sin(yaw) + hipShift(y, rig),
-      y, centre + (z-centre) * Math.cos(yaw) - x * Math.sin(yaw))
+      y - drop + .018 * x * lean, centre + .009 * shoulder * Math.sin(lean * Math.PI) + (z-centre) * Math.cos(yaw) - x * Math.sin(yaw))
   }
   geometry.setAttribute('cuff', new THREE.BufferAttribute(cuffs, 1))
   geometry.computeVertexNormals()
@@ -86,8 +89,8 @@ export function fastener(g: THREE.BufferGeometry, rig: Rig | null = null) {
   const box = new THREE.Box3().setFromBufferAttribute(p as THREE.BufferAttribute)
   const bottom = box.min.y + .022
   const rows = Math.floor((box.max.y - bottom) * .79 / .006)
-  const pieces = new THREE.InstancedMesh(new THREE.BoxGeometry(.0045, .0035, .003),
-    new THREE.MeshStandardMaterial({color: 0x9e8879, metalness: .55, roughness: .42}), rows * 2)
+  const pieces = new THREE.InstancedMesh(new THREE.BoxGeometry(.0036, .003, .0025),
+    new THREE.MeshStandardMaterial({color: 0x9e8879, metalness: .55, roughness: .42}), rows * 2 + 2)
   let count = 0
   for (const sign of [-1, 1]) {
     const edge: THREE.Vector3[] = []
@@ -98,11 +101,33 @@ export function fastener(g: THREE.BufferGeometry, rig: Rig | null = null) {
       if (row < 0 || row >= rows || z < .045 || x < .003 || x > .082) continue
       if (!edge[row] || x < edge[row].x) edge[row] = new THREE.Vector3(x, y, z)
     }
+    // Interpolate across isolated outliers where a row samples the chest pocket.
+    const valid = edge.filter(p => p)
+    for (let j = 1; j < valid.length - 1; j++) {
+      const a = valid[j-1], b = valid[j], c = valid[j+1]
+      if (Math.abs(b.x - (a.x+c.x)/2) > .004) b.lerpVectors(a,c,.5)
+    }
+    // Continuous teeth, including bins missing from a sparse edge.
+    let last = -1
+    edge.forEach((point, row) => {
+      if (last >= 0 && row-last <= 5) {
+        for (let i = last+1; i < row; i++) {
+          edge[i] = edge[last].clone().lerp(point, (i-last)/(row-last))
+        }
+      }
+      last = row
+    })
     edge.forEach((point, row) => {
       const next = edge[row + 1] ?? point
       const prev = edge[row - 1] ?? point
       const v = point.clone().multiplyScalar(2).add(prev).add(next).multiplyScalar(.25)
-      pieces.setMatrixAt(count++, new THREE.Matrix4().makeTranslation(hipShift(v.y, rig) + sign * (v.x - .001), bottom + row * .006, v.z + .001))
+      const x = hipShift(v.y, rig) + sign * (v.x - .001)
+      const y = bottom + row * .006
+      pieces.setMatrixAt(count++, new THREE.Matrix4().makeTranslation(x, y, v.z + .001))
+      if (sign === 1 && point === valid[0]) {
+        pieces.setMatrixAt(count++, new THREE.Matrix4().makeScale(2.4, 3, 1.8).setPosition(x,y,v.z+.003))
+        pieces.setMatrixAt(count++, new THREE.Matrix4().makeScale(1.35, 4, 1).setPosition(x,y-.008,v.z+.006))
+      }
     })
   }
   pieces.count = count

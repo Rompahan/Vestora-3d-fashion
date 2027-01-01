@@ -299,6 +299,10 @@ export default function FittingStudio({ expanded, onExpand, compare, original, s
         className="absolute bottom-16 left-3 rounded-full bg-white/90 text-zinc-900 text-xs font-semibold p-3 cursor-pointer"
         onClick={() => setRelaxed(value => !value)}>{relaxed ? 'Fit pose' : 'Relax arms'}</button>}
       {(stage || loading) && <Progress label={stage ?? 'Loading model'} />}
+      <a href="/studio/NOTICE.txt" target="_blank" rel="noreferrer"
+        className="absolute bottom-1 right-2 rounded bg-white/80 px-1 text-[10px] text-zinc-700">
+        Scan · Lee Perry-Smith · CC BY 3.0
+      </a>
       <div role="group" aria-label="Avatar tone"
         className="absolute top-4 right-2 flex gap-1 md:gap-2 rounded-full bg-white/80 p-2 shadow-sm">
         {Object.entries(tones).map(([label, value]) => (
@@ -347,6 +351,7 @@ function PhotoMode({ root, kind }: { root: RootState, kind: string }) {
 function PhotoPanel({ root, kind, close, preset, ultra }: { preset: LightPreset, ultra: boolean, root: RootState, kind: string, close: () => void }) {
   const [progress, setProgress] = useState(0)
   const [reference, setReference] = useState('')
+  const [alignment, setAlignment] = useState({ x: 0, y: 0, zoom: 100 })
   const [opacity, setOpacity] = useState(50)
   useEffect(() => () => { if (reference) URL.revokeObjectURL(reference) }, [reference])
   const [url, setUrl] = useState('')
@@ -376,18 +381,28 @@ function PhotoPanel({ root, kind, close, preset, ultra }: { preset: LightPreset,
         <p className="font-semibold">Rendering on this device · {progress}%</p>
         <progress className="mt-3 accent-zinc-800" value={progress} max={100} />
       </div>}
-    {url && reference && <img src={reference} style={{ opacity: opacity/100 }}
+    {url && reference && <img src={reference} style={{ opacity: opacity/100,
+      transform: `translate(${alignment.x}%, ${alignment.y}%) scale(${alignment.zoom/100})` }}
       className="absolute inset-0 size-full object-contain" alt="Local reference" />}
     {url && <div className="absolute bottom-4 flex flex-wrap items-center justify-center gap-3 bg-white rounded-xl px-3 py-2 text-xs">
       <label className="cursor-pointer">Compare photo · local only
         <input type="file" className="sr-only" accept="image/png,image/jpeg,image/webp" onChange={event => {
           const file = event.target.files?.[0]
-          if (file) setReference(URL.createObjectURL(file))
+          if (file) {
+            setAlignment({ x: 0, y: 0, zoom: 100 })
+            setReference(URL.createObjectURL(file))
+          }
           event.target.value = ''
         }}/>
       </label>
       {reference && <>
         <input type="range" aria-label="Reference opacity" value={opacity} onChange={e => setOpacity(+e.target.value)}/>
+        {(['x', 'y', 'zoom'] as const).map(axis => <label className="flex items-center gap-1" key={axis}>
+          {axis.toUpperCase()}
+          <input aria-label={'Reference ' + axis} type="range" className="w-20" value={alignment[axis]}
+            min={axis === 'zoom' ? 40 : -50} max={axis === 'zoom' ? 220 : 50}
+            onChange={e => setAlignment(prev => ({ ...prev, [axis]: Number(e.target.value) }))} />
+        </label>)}
         <button onClick={() => setReference('')}>Remove</button>
       </>}
     </div>}

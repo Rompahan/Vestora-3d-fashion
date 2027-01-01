@@ -117,3 +117,17 @@ test('zipper instances stay at the two front edges', () => {
     assert.ok(m.elements[14] > .15)
   }
 })
+
+test('scan registration is finite, bounded and unique per vertex', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const { portrait } = JSON.parse(await readFile(new URL('../public/studio/details.json', import.meta.url), 'utf8'))
+  const seen = new Set()
+  assert.equal(portrait.length % 4, 0)
+  for (let i=0; i<portrait.length; i+=4) {
+    const index = portrait[i]
+    assert.ok(Number.isInteger(index) && index >= 0 && index < 14517 && !seen.has(index))
+    seen.add(index)
+    assert.ok(Math.hypot(...portrait.slice(i+1,i+4)) < 1000)
+  }
+  assert.ok(seen.size > 1500)
+})
