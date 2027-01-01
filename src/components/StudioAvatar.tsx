@@ -94,7 +94,11 @@ function TexturedAvatar({ source, tone, height }: AvatarProps) {
           position.getY(k) + delta[i + 2] * scale, position.getZ(k) + delta[i + 3] * scale)
       }
       portrait.computeVertexNormals()
-      const head = refineHead(portrait, height)
+      const head = window.matchMedia('(max-width: 600px)').matches
+        ? portrait : refineHead(portrait, height)
+      if (head === portrait && !head.hasAttribute('restPosition')) {
+        head.setAttribute('restPosition', position.clone())
+      }
       if (head !== portrait) portrait.dispose()
       if (head !== mesh.geometry) extra.push(head)
       mesh.geometry = head
@@ -103,14 +107,14 @@ function TexturedAvatar({ source, tone, height }: AvatarProps) {
       for (const [i, name] of accessories.entries()) {
         const geometry = attach(position, details[name], height / 1.74977)
         const material = new THREE.MeshStandardMaterial({
-          map: maps[i + 1], roughness: [0.09, 0.64, 0.8, 0.84, 0.8][i],
+          map: maps[i + 1], roughness: [0.14, 0.76, 0.8, 0.84, 0.8][i],
           side: THREE.DoubleSide, alphaTest: name === 'hair' ? 0.28 : 0.05,
           transparent: name === 'brows' || name === 'lashes',
           depthWrite: name !== 'brows' && name !== 'lashes',
         })
         if (name === 'hair') {
           material.normalMap = maps[maps.length - 1]
-          material.normalScale.set(.56, .56)
+          material.normalScale.set(.83, .83)
           material.alphaToCoverage = true
           material.onBeforeCompile = shader => {
             shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>', `
@@ -127,7 +131,7 @@ function TexturedAvatar({ source, tone, height }: AvatarProps) {
               vec3 reflection = reflect(-normalize(vViewPosition), normal);
               vec2 delta = abs(reflection.xy - vec2(-0.36, 0.48));
               float spot = (1.0 - smoothstep(.08,.15,delta.x)) * (1.0 - smoothstep(.11,.16,delta.y));
-              outgoingLight += vec3((spot + .32 * (1. - smoothstep(.04,.10,length(reflection.xy - vec2(.41,.2))))) * smoothstep(.1,.6,reflection.z) * .94);
+              outgoingLight += vec3((spot * .63 + .22 * (1. - smoothstep(.04,.10,length(reflection.xy - vec2(.41,.2))))) * smoothstep(.1,.6,reflection.z) * .94);
               #include <opaque_fragment>
             `)
           }

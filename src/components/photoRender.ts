@@ -1,3 +1,4 @@
+import studioProbe from './studioProbe.json'
 import * as THREE from 'three'
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js'
 
@@ -44,7 +45,7 @@ export async function renderPhoto({ renderer, scene, camera, signal, progress, p
   const facing = view.getWorldDirection(new THREE.Vector3()).setY(0).normalize()
   const ground = studio.getObjectByName('Floor')
   const wall = new THREE.Mesh(new THREE.PlaneGeometry(12, 8),
-    new THREE.ShadowMaterial({ color: 0x40372d, opacity: 0.24 }))
+    new THREE.ShadowMaterial({ color: 0x40372d, opacity: 0.13 }))
   wall.receiveShadow = true
   wall.position.copy(facing).multiplyScalar(0.68)
   wall.position.y = 4 + (ground?.position.y ?? -0.9)
@@ -110,6 +111,11 @@ export async function renderPhoto({ renderer, scene, camera, signal, progress, p
   })
   const quad = new FullScreenQuad(blend)
   try {
+    // Solid-angle weighted, second-order spherical harmonics of Studio Small 08.
+    // No HDR decoding, PMREM compilation or extra texture allocation on mobile.
+    const sh = new THREE.SphericalHarmonics3().fromArray(studioProbe)
+    studio.add(new THREE.LightProbe(sh, preset === 'Editorial' ? .12 : .23))
+    signal.throwIfAborted()
     const pixels = new Uint8Array(width * height * 4)
     const image = context.createImageData(width, height)
     for (let part = 0; part < rows * columns; part++) {

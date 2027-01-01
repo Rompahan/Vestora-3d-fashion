@@ -405,7 +405,7 @@ function DressingRoom() {
                   onChange={event => { setOriginal(false); setSimulateCloth(event.target.checked) }}
                   className="accent-[#D8B4FE]"
                 />
-                <span>Fabric drape (preview)</span>
+                <span>Fabric drape · Blender (slower)</span>
               </label>
               {!bodyId && (
                 <p className="text-xs text-gray-400">Generate a body to fit the selected garment.</p>

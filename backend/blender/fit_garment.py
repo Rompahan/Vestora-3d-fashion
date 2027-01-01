@@ -193,6 +193,10 @@ def fit_arm(points, source, target, source_radii, target_radii, tree, blend_weig
     offset = points - old_center
     knots = np.linspace(0.0, 1.0, len(source))
     radial_scale = np.interp(parameters, knots, target_radii / source_radii)
+    # Ease tapers progressively into the rib binding. Keep the elbow free.
+    long = len(target) == 3
+    taper = np.clip((parameters - (0.76 if long else 0.60)) / (0.24 if long else 0.40), 0., 1.)
+    radial_scale *= 1. - (0.225 if long else 0.085) * taper**2 * (3 - 2 * taper)
     length_scale = np.linalg.norm(np.diff(target, axis=0), axis=1).sum() / np.linalg.norm(np.diff(source, axis=0), axis=1).sum()
 
     result = new_center.copy()

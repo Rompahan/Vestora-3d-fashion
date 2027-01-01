@@ -16,6 +16,13 @@ and three-point anchors for high-poly eyes, short02, eyebrow002, eyelashes01
 and shoes05 on the neutral Vestora avatar (MPFB hm08, 14,517 glTF vertices).
 Offset units are 0.01 mm. UV units are 1/65535. Geometry is for display only.
 
-Portrait offsets use MPFB core targets (CC0), with authored weights for chin,
-cheeks, nose, lip and bilateral asymmetry. Each tuple is a vertex index and
-three offsets in 0.01 mm. https://static.makehumancommunity.org/mpfb/faq/is_it_really_free.html
+The portrait in details.json and skin.webp incorporates Infinite, 3D Head Scan
+by Lee Perry-Smith (www.triplegangers.com), CC BY 3.0 Unported
+https://creativecommons.org/licenses/by/3.0/
+https://github.com/mrdoob/three.js/tree/dev/examples/models/gltf/LeePerrySmith
+Changes by Vestora: facial surface registration, depth transfer to MPFB,
+open-eye masking, colour matching and rebaking onto the body UV atlas.
+Offsets are in 0.01 mm. No endorsement implied.
+
+studioProbe.json (diffuse spherical harmonics): Studio Small 08, Poly Haven (CC0)
+https://polyhaven.com/a/studio_small_08

@@ -117,3 +117,35 @@ test('zipper instances stay at the two front edges', () => {
     assert.ok(m.elements[14] > .15)
   }
 })
+
+test('scan registration is finite, bounded and unique per vertex', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const { portrait } = JSON.parse(await readFile(new URL('../public/studio/details.json', import.meta.url), 'utf8'))
+  const seen = new Set()
+  assert.equal(portrait.length % 4, 0)
+  for (let i=0; i<portrait.length; i+=4) {
+    const index = portrait[i]
+    assert.ok(Number.isInteger(index) && index >= 0 && index < 14517 && !seen.has(index))
+    seen.add(index)
+    assert.ok(Math.hypot(...portrait.slice(i+1,i+4)) < 1000)
+  }
+  assert.ok(seen.size > 1500)
+})
+
+test('sparse front opening stays continuous beside pocket vertices', () => {
+  const geometry = new THREE.BufferGeometry()
+  const points = []
+  for (const sign of [-1, 1]) {
+    for (const [a,b] of [[.02,.08],[.055,.07]]) {
+      points.push(sign*a,.9,.16, sign*a,1.5,.16, sign*b,1.5,.16)
+    }
+  }
+  geometry.setAttribute('position',new THREE.Float32BufferAttribute(points,3))
+  const zip = fastener(geometry)
+  assert.ok(zip.count > 140)
+  const matrix = new THREE.Matrix4()
+  for (let i=0; i<zip.count; i++) {
+    zip.getMatrixAt(i,matrix)
+    assert.ok(Math.abs(Math.abs(matrix.elements[12])-.019)<1e-5)
+  }
+})
