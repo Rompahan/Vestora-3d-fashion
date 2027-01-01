@@ -94,19 +94,26 @@ export function fastener(g: THREE.BufferGeometry, rig: Rig | null = null) {
   let count = 0
   for (const sign of [-1, 1]) {
     const edge: THREE.Vector3[] = []
-    for (let i = 0; i < p.count; i++) {
-      const y = p.getY(i), z = p.getZ(i)
-      const x = (p.getX(i) - hipShift(y, rig)) * sign
-      const row = Math.round((y - bottom) / .006)
-      if (row < 0 || row >= rows || z < .045 || x < .003 || x > .082) continue
-      if (!edge[row] || x < edge[row].x) edge[row] = new THREE.Vector3(x, y, z)
+    // Sample the actual front opening at each tooth height. Picking the nearest
+    // vertex in a thin bin can jump to a pocket when a border triangle spans it.
+    const index = g.getIndex()
+    const at = (i: number) => index ? index.getX(i) : i
+    for (let i = 0; i < (index?.count ?? p.count); i++) {
+      const a = at(i), b = at(i % 3 === 2 ? i-2 : i+1)
+      const ya = p.getY(a), yb = p.getY(b)
+      if (ya === yb || p.getX(a) * p.getX(b) < 0 || Math.min(Math.abs(p.getX(a)), Math.abs(p.getX(b))) > .13) continue
+      const start = Math.max(0, Math.ceil((Math.min(ya,yb)-bottom)/.006))
+      const end = Math.min(rows-1, Math.floor((Math.max(ya,yb)-bottom)/.006))
+      for (let row = start; row <= end; row++) {
+        const y = bottom + row * .006
+        const t = (y-ya)/(yb-ya)
+        const x = (THREE.MathUtils.lerp(p.getX(a),p.getX(b),t) - hipShift(y,rig)) * sign
+        const z = THREE.MathUtils.lerp(p.getZ(a),p.getZ(b),t)
+        if (z < .045 || x < .003 || x > .082) continue
+        if (!edge[row] || x < edge[row].x) edge[row] = new THREE.Vector3(x,y,z)
+      }
     }
-    // Interpolate across isolated outliers where a row samples the chest pocket.
-    const valid = edge.filter(p => p)
-    for (let j = 1; j < valid.length - 1; j++) {
-      const a = valid[j-1], b = valid[j], c = valid[j+1]
-      if (Math.abs(b.x - (a.x+c.x)/2) > .004) b.lerpVectors(a,c,.5)
-    }
+    const first = edge.find(Boolean)
     // Continuous teeth, including bins missing from a sparse edge.
     let last = -1
     edge.forEach((point, row) => {
@@ -124,7 +131,7 @@ export function fastener(g: THREE.BufferGeometry, rig: Rig | null = null) {
       const x = hipShift(v.y, rig) + sign * (v.x - .001)
       const y = bottom + row * .006
       pieces.setMatrixAt(count++, new THREE.Matrix4().makeTranslation(x, y, v.z + .001))
-      if (sign === 1 && point === valid[0]) {
+      if (sign === 1 && point === first) {
         pieces.setMatrixAt(count++, new THREE.Matrix4().makeScale(2.4, 3, 1.8).setPosition(x,y,v.z+.003))
         pieces.setMatrixAt(count++, new THREE.Matrix4().makeScale(1.35, 4, 1).setPosition(x,y-.008,v.z+.006))
       }

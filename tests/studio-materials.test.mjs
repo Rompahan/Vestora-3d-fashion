@@ -131,3 +131,21 @@ test('scan registration is finite, bounded and unique per vertex', async () => {
   }
   assert.ok(seen.size > 1500)
 })
+
+test('sparse front opening stays continuous beside pocket vertices', () => {
+  const geometry = new THREE.BufferGeometry()
+  const points = []
+  for (const sign of [-1, 1]) {
+    for (const [a,b] of [[.02,.08],[.055,.07]]) {
+      points.push(sign*a,.9,.16, sign*a,1.5,.16, sign*b,1.5,.16)
+    }
+  }
+  geometry.setAttribute('position',new THREE.Float32BufferAttribute(points,3))
+  const zip = fastener(geometry)
+  assert.ok(zip.count > 140)
+  const matrix = new THREE.Matrix4()
+  for (let i=0; i<zip.count; i++) {
+    zip.getMatrixAt(i,matrix)
+    assert.ok(Math.abs(Math.abs(matrix.elements[12])-.019)<1e-5)
+  }
+})
